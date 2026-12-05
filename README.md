@@ -781,8 +781,8 @@ Setiap baris di bawah adalah satu perintah mandiri. CLI membuat folder saat menu
 | Ekspansi PRBS | `& $pythonRssi -m rssi_skg -i $dataRssi --prbs` | `outputs/prbs/` |
 | Rekonsiliasi BCH | `& $pythonRssi -m rssi_skg -i $dataRssi --reconcile` | `outputs/bch/` |
 | *Privacy amplification* SHA-256 | `& $pythonRssi -m rssi_skg -i $dataRssi --pa` | `outputs/privacy_amplification/` |
-| Tujuh hasil NIST per kunci | `& $pythonRssi -m rssi_skg -i $dataRssi --nist` | `outputs/nist/` |
-| *Key Generation Rate* dan workbook evaluasi | `& $pythonRssi -m rssi_skg -i $dataRssi --kgr` | `outputs/kgr/` |
+| Tujuh hasil NIST per kunci | `& $pythonRssi -m rssi_skg -i $dataRssi --nist` | `outputs/evaluation/` |
+| *Key Generation Rate* dan workbook evaluasi | `& $pythonRssi -m rssi_skg -i $dataRssi --kgr` | `outputs/evaluation/` |
 
 Tahap prasyarat tetap dihitung. Sebagai contoh, `--quantize` menjalankan filter terlebih dahulu dan menyimpan hasil kuantisasi. Gunakan `--filter --quantize` untuk menyimpan kedua kelompok hasil. Parameter numerik tetap dapat diberikan, misalnya `--quantize --quantize-window 50 --quantize-alpha 0.5`.
 
@@ -794,7 +794,7 @@ Untuk menghasilkan CSV/JSON NIST, CSV/JSON KGR, serta workbook yang memuat lemba
 & $pythonRssi -m rssi_skg -i $dataRssi --nist --kgr
 ```
 
-Buka `outputs/kgr/Data_1_evaluation.xlsx` untuk melihat ketujuh hasil per kunci. Untuk menyimpan juga hasil filter hingga *privacy amplification*, sebutkan seluruh tahap:
+Buka `outputs/evaluation/Data_1_evaluation.xlsx` untuk melihat ketujuh hasil per kunci. Untuk menyimpan juga hasil filter hingga *privacy amplification*, sebutkan seluruh tahap:
 
 ```powershell
 & $pythonRssi -m rssi_skg -i $dataRssi --filter --quantize --prbs --reconcile --pa --nist --kgr
@@ -815,7 +815,7 @@ Jika Anda memberikan opsi ekspor, CLI menulis berkas yang dipilih. Nama berkas e
   --evaluation-xlsx-output "outputs/dummy_rssi_evaluation.xlsx"
 ```
 
-Dua berkas pertama tersimpan di `outputs/nist/`, tiga berkas terakhir di `outputs/kgr/`. Lokasi yang sudah menunjuk ke subfolder, seperti `outputs/kgr/evaluasi.xlsx`, serta lokasi khusus seperti `laporan/evaluasi.xlsx`, digunakan persis sesuai perintah. Menjalankan perintah kembali memperbarui berkas dengan nama yang sama. Berkas dari eksekusi lama tetap berada di lokasi semula.
+Kelima berkas tersimpan di `outputs/evaluation/`. Perintah lama yang mengarahkan hasil evaluasi langsung ke `outputs/nist/` atau `outputs/kgr/` juga memakai folder gabungan dan mempertahankan nama berkas. Gunakan nama berbeda untuk setiap berkas dalam folder yang sama. Lokasi khusus seperti `laporan/evaluasi.xlsx` tetap dapat digunakan. Menjalankan perintah kembali memperbarui berkas dengan nama yang sama. Berkas dari eksekusi lama tetap berada di lokasi semula.
 
 Opsi `--figure-prefix` meminta grafik utama dan dapat menurunkan nama grafik untuk tahap lanjutan yang aktif. Untuk prefiks di folder keluaran standar, grafik turunan disimpan di folder masing-masing tahap. Gunakan `--quantize-figure-prefix`, `--prbs-figure-prefix`, `--reconcile-figure-prefix`, atau `--pa-figure-prefix` untuk menentukan lokasi grafik secara individual.
 
@@ -831,8 +831,7 @@ Tabel menunjukkan akhiran setelah `Data_1_`. Misalnya, `filtered_samples.csv` be
 | `prbs/` | `prbs_samples.csv`, `prbs_bitstreams.csv`, `prbs_metrics.csv`, `prbs_config.json`, `prbs.xlsx` | `prbs_kar` |
 | `bch/` | `bch_metrics.csv`, `bch_blocks.csv`, `bch_config.json`, `bch.xlsx` | `bch_reconciliation` |
 | `privacy_amplification/` | `pa_metrics.csv`, `pa_keys.csv`, `pa_config.json`, `pa.xlsx` | `pa_comparison` |
-| `nist/` | `nist_metrics.csv`, `nist_config.json` | — |
-| `kgr/` | `kgr_metrics.csv`, `kgr_config.json`, `evaluation.xlsx` | — |
+| `evaluation/` | `nist_metrics.csv`, `nist_config.json`, `kgr_metrics.csv`, `kgr_config.json`, `evaluation.xlsx` | — |
 
 Grafik BCH memperlihatkan KAR sebelum dan sesudah rekonsiliasi, pemulihan blok eksak, serta ringkasan kuantitatif. Grafik *privacy amplification* membandingkan hasil jalur kuantisasi dan PRBS serta kecocokan kunci turunan. Untuk membaca deret bit dan *digest* heksadesimal di Excel, buka workbook XLSX pendamping agar nol di awal tetap tampil. `--pa-keys-output` menyediakan ekspor kunci individual. Alias lama `--reconcile-keys-output` tersedia saat `--pa` atau `--reconcile` disebutkan; ekspor kunci memerlukan tahap PA aktif.
 

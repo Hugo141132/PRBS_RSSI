@@ -49,8 +49,8 @@ def capture_pipeline(monkeypatch):
                             "reconciled_xlsx_output", "reconcile_figure_prefix"}),
     ("--pa", "privacy_amplification", {"pa_metrics_output", "pa_keys_output", "pa_config_output",
                                         "pa_xlsx_output", "pa_figure_prefix"}),
-    ("--nist", "nist", {"nist_metrics_output", "nist_config_output"}),
-    ("--kgr", "kgr", {"kgr_metrics_output", "kgr_config_output", "evaluation_xlsx_output"}),
+    ("--nist", "evaluation", {"nist_metrics_output", "nist_config_output"}),
+    ("--kgr", "evaluation", {"kgr_metrics_output", "kgr_config_output", "evaluation_xlsx_output"}),
 ])
 def test_downstream_stage_output_routing(tmp_path, monkeypatch, capture_pipeline, flag, folder, expected):
     monkeypatch.chdir(tmp_path)
@@ -68,11 +68,11 @@ def test_nist_and_kgr_defaults_include_evaluation_workbook(capture_pipeline):
     outputs = {key: Path(value) for key, value in capture_pipeline.items()
                if value is not None and (key.endswith(("_output", "_prefix")) or key == "output_path")}
     assert outputs == {
-        "nist_metrics_output": Path("outputs/nist/Data_1_nist_metrics.csv"),
-        "nist_config_output": Path("outputs/nist/Data_1_nist_config.json"),
-        "kgr_metrics_output": Path("outputs/kgr/Data_1_kgr_metrics.csv"),
-        "kgr_config_output": Path("outputs/kgr/Data_1_kgr_config.json"),
-        "evaluation_xlsx_output": Path("outputs/kgr/Data_1_evaluation.xlsx"),
+        "nist_metrics_output": Path("outputs/evaluation/Data_1_nist_metrics.csv"),
+        "nist_config_output": Path("outputs/evaluation/Data_1_nist_config.json"),
+        "kgr_metrics_output": Path("outputs/evaluation/Data_1_kgr_metrics.csv"),
+        "kgr_config_output": Path("outputs/evaluation/Data_1_kgr_config.json"),
+        "evaluation_xlsx_output": Path("outputs/evaluation/Data_1_evaluation.xlsx"),
     }
 
 
@@ -93,12 +93,33 @@ def test_combined_run_routes_flat_paths_and_preserves_custom_paths(tmp_path, mon
         "--kgr-metrics-output", "outputs/kgr/rates.csv", "--kgr-config-output", "outputs/parameters.json",
         "--evaluation-xlsx-output", "outputs/my_results.xlsx",
     ]) == 0
-    assert Path(capture_pipeline["nist_metrics_output"]) == Path("outputs/nist/scores.csv")
+    assert Path(capture_pipeline["nist_metrics_output"]) == Path("outputs/evaluation/scores.csv")
     assert Path(capture_pipeline["nist_config_output"]) == external
-    assert Path(capture_pipeline["kgr_metrics_output"]) == Path("outputs/kgr/rates.csv")
-    assert Path(capture_pipeline["kgr_config_output"]) == Path("outputs/kgr/parameters.json")
-    assert Path(capture_pipeline["evaluation_xlsx_output"]) == Path("outputs/kgr/my_results.xlsx")
+    assert Path(capture_pipeline["kgr_metrics_output"]) == Path("outputs/evaluation/rates.csv")
+    assert Path(capture_pipeline["kgr_config_output"]) == Path("outputs/evaluation/parameters.json")
+    assert Path(capture_pipeline["evaluation_xlsx_output"]) == Path("outputs/evaluation/my_results.xlsx")
     assert capture_pipeline["prbs_xlsx_output"] is None
+
+
+def test_legacy_and_current_evaluation_folders(tmp_path, monkeypatch, capture_pipeline):
+    monkeypatch.chdir(tmp_path)
+    old = tmp_path / "outputs" / "nist" / "randomness.csv"
+    assert cli.main(["-i", str(WORKBOOK), "--nist", "--kgr",
+                     "--nist-metrics-output", str(old),
+                     "--evaluation-xlsx-output", "outputs/evaluation/report.xlsx"]) == 0
+    assert Path(capture_pipeline["nist_metrics_output"]) == tmp_path / "outputs/evaluation/randomness.csv"
+    assert Path(capture_pipeline["evaluation_xlsx_output"]) == Path("outputs/evaluation/report.xlsx")
+
+
+def test_matching_names_in_old_folders_are_rejected_before_export(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["-i", str(WORKBOOK), "--nist", "--kgr",
+                  "--nist-metrics-output", "outputs/nist/metrics.csv",
+                  "--kgr-metrics-output", "outputs/kgr/metrics.csv"])
+    assert exc.value.code == 2
+    assert "Use distinct filenames" in capsys.readouterr().err
+    assert not (tmp_path / "outputs").exists()
 
 
 def test_managed_shared_figure_prefix_and_key_alias(tmp_path, monkeypatch, capture_pipeline):

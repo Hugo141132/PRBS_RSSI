@@ -763,6 +763,8 @@ def run_correlation_analysis(
 
 
 
+_EVALUATION_STAGES = ("nist", "kgr")
+
 # Filename suffixes used by the CLI when no export paths are supplied.
 _STAGE_EXPORTS = {
     "correlation": {"output": "correlation.csv", "figure_prefix": "correlation"},
@@ -815,14 +817,33 @@ def _configure_cli_outputs(args: argparse.Namespace, requested: set[str]) -> Non
     if not supplied:
         stem = Path(args.input).stem.replace(" ", "_")
         for stage in requested:
+            folder = "evaluation" if stage in _EVALUATION_STAGES else stage
             for option, suffix in _STAGE_EXPORTS[stage].items():
-                setattr(args, option, root / stage / f"{stem}_{suffix}")
+                setattr(args, option, root / folder / f"{stem}_{suffix}")
         return
 
     managed_root = root.resolve()
+    old_evaluation_dirs = {managed_root / stage for stage in _EVALUATION_STAGES}
+    evaluation_targets: dict[Path, str] = {}
     for name, path in supplied.items():
-        if path.parent.resolve() == managed_root:
-            setattr(args, name, path.parent / owners[name] / path.name)
+        stage = owners[name]
+        parent = path.parent.resolve()
+        if stage in _EVALUATION_STAGES:
+            if parent == managed_root:
+                path = path.parent / "evaluation" / path.name
+            elif parent in old_evaluation_dirs:
+                path = path.parent.parent / "evaluation" / path.name
+            # Old stage folders could contain different files with the same name.
+            if stage in requested or "kgr" in requested:
+                target = path.resolve()
+                if target in evaluation_targets:
+                    other = evaluation_targets[target]
+                    raise ValueError(f"--{other.replace('_', '-')} and --{name.replace('_', '-')} "
+                                     f"both target {path}. Use distinct filenames.")
+                evaluation_targets[target] = name
+        elif parent == managed_root:
+            path = path.parent / stage / path.name
+        setattr(args, name, path)
 
     # A shared filter figure prefix also requests plots for downstream stages.
     # Preserve their historical filenames while putting each in its own folder.
@@ -855,7 +876,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         description="Compute Pearson correlation for RSSI datasets with optional Modified Sage–Husa Adaptive Kalman Filter, Modified ADQ quantization, PRBS expansion, BCH reconciliation, and Privacy Amplification.",
-        epilog="By default each requested stage exports to outputs/<stage>/. Explicit output options select individual files.",
+        epilog=("NIST and KGR share outputs/evaluation/. Other stages export to outputs/<stage>/. "
+                "Explicit output options select individual files."),
     )
     parser.add_argument(
         "-i",
@@ -1190,7 +1212,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     } or {"correlation"}
     # Only an explicit shared prefix should request additional prerequisite plots.
     inherit_stage_figures = args.figure_prefix is not None
-    _configure_cli_outputs(args, requested_stages)
+    try:
+        _configure_cli_outputs(args, requested_stages)
+    except ValueError as err:
+        parser.error(str(err))
 
 
     print("=" * 70)

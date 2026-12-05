@@ -300,7 +300,9 @@ $dataRssi = "data/raw/dummy/Data 1.xlsx"
 & $pythonRssi -m rssi_skg -i $dataRssi --nist --kgr
 ```
 
-Filter menghasilkan berkas di `outputs/filter/`. Evaluasi NIST dan KGR pada baris terakhir menulis CSV/JSON ke `outputs/nist/` dan `outputs/kgr/`, serta workbook ke `outputs/kgr/Data_1_evaluation.xlsx`. Ekspor bawaan mengikuti tahap yang disebutkan pada perintah. Tujuan eksplisit langsung di bawah `outputs/` menggunakan nama lama di subfolder tahap yang sesuai. Tabel verifikasi historis di atas tetap merujuk ke berkas dari arsip asal.
+Filter menghasilkan berkas di `outputs/filter/`. Evaluasi NIST dan KGR pada baris terakhir menulis CSV dan JSON kedua tahap ke `outputs/evaluation/`, bersama *workbook* `Data_1_evaluation.xlsx`. Ekspor bawaan mengikuti tahap yang disebutkan pada perintah. Tujuan eksplisit langsung di bawah `outputs/` menggunakan nama lama di subfolder tahap yang sesuai. Tabel verifikasi historis di atas tetap merujuk ke berkas dari arsip asal.
+
+Verifikasi ekspor gabungan menggunakan 332 kunci PA dan data waktu KGR dari arsip. CLI membuat dua CSV, dua JSON, dan satu XLSX di `outputs/evaluation/`. Lembar `NIST Randomness` memuat tujuh nilai $p$ per kunci dan lembar `KGR Metrics` memuat empat jalur.
 
 ## 7. Current Git State & Verification
 - **Active Branch**: `main`.

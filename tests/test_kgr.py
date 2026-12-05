@@ -389,45 +389,20 @@ def test_kgr_exporters(tmp_path: Path) -> None:
 # ==============================================================================
 
 
-def test_cli_nist_and_kgr_execution(tmp_path: Path) -> None:
-    """Verify end-to-end CLI command with --nist and --kgr flags."""
-    nist_csv = tmp_path / "nist_metrics.csv"
-    nist_json = tmp_path / "nist_config.json"
-    kgr_csv = tmp_path / "kgr_metrics.csv"
-    kgr_json = tmp_path / "kgr_config.json"
-    eval_xlsx = tmp_path / "evaluation.xlsx"
+def test_cli_nist_and_kgr_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify the combined evaluation folder and workbook via the public CLI."""
+    workbook = Path(__file__).resolve().parents[1] / "data/raw/dummy/Data 1.xlsx"
+    monkeypatch.chdir(tmp_path)
+    assert main(["-i", str(workbook), "--nist", "--kgr"]) == 0
 
-    argv = [
-        "-i",
-        "data/raw/dummy/Data 1.xlsx",
-        "--filter",
-        "--quantize",
-        "--prbs",
-        "--reconcile",
-        "--pa",
-        "--nist",
-        "--kgr",
-        "--nist-metrics-output",
-        str(nist_csv),
-        "--nist-config-output",
-        str(nist_json),
-        "--kgr-metrics-output",
-        str(kgr_csv),
-        "--kgr-config-output",
-        str(kgr_json),
-        "--evaluation-xlsx-output",
-        str(eval_xlsx),
-    ]
-
-    ret = main(argv)
-    assert ret == 0
-
-    assert nist_csv.exists()
-    assert nist_json.exists()
-    assert kgr_csv.exists()
-    assert kgr_json.exists()
-    assert eval_xlsx.exists()
-    book = openpyxl.load_workbook(eval_xlsx, read_only=True)
+    root = tmp_path / "outputs"
+    evaluation = root / "evaluation"
+    assert set(root.iterdir()) == {evaluation}
+    assert {path.name for path in evaluation.iterdir()} == {
+        "Data_1_nist_metrics.csv", "Data_1_nist_config.json",
+        "Data_1_kgr_metrics.csv", "Data_1_kgr_config.json", "Data_1_evaluation.xlsx",
+    }
+    book = openpyxl.load_workbook(evaluation / "Data_1_evaluation.xlsx", read_only=True)
     try:
         headings = next(book["NIST Randomness"].values)
         assert sum(name.endswith(" P-val") for name in headings) == 7
