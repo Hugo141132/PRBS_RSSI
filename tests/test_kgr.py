@@ -14,7 +14,9 @@ Verifies:
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import openpyxl
@@ -39,6 +41,7 @@ from rssi_skg.nist import (
     MultiPathNISTResult,
     NISTConfig,
     NISTTestResult,
+    evaluate_key_randomness,
     evaluate_pa_keys_randomness,
 )
 from rssi_skg.prbs import PRBSConfig, expand_channels_prbs
@@ -87,7 +90,7 @@ def test_kgr_controlled_mock_clock() -> None:
     )
 
     expected_chunks = {"quant_2bit": 8, "quant_4bit": 15, "prbs_2bit": 30, "prbs_4bit": 30}
-    expected_accepted = {"quant_2bit": 8, "quant_4bit": 15, "prbs_2bit": 28, "prbs_4bit": 30}
+    expected_accepted = {"quant_2bit": 8, "quant_4bit": 15, "prbs_2bit": 27, "prbs_4bit": 30}
 
     for path_name in ["quant_2bit", "quant_4bit", "prbs_2bit", "prbs_4bit"]:
         path_kgr = res.paths[path_name]
@@ -246,7 +249,7 @@ def test_measure_multipath_kgr_dummy_data() -> None:
 
     assert isinstance(res, MultiPathKGRResult)
     expected_chunks = {"quant_2bit": 8, "quant_4bit": 15, "prbs_2bit": 30, "prbs_4bit": 30}
-    expected_accepted = {"quant_2bit": 8, "quant_4bit": 15, "prbs_2bit": 28, "prbs_4bit": 30}
+    expected_accepted = {"quant_2bit": 8, "quant_4bit": 15, "prbs_2bit": 27, "prbs_4bit": 30}
 
     for path_name, n_chunks in expected_chunks.items():
         assert path_name in res.paths
@@ -267,6 +270,61 @@ def test_measure_multipath_kgr_dummy_data() -> None:
 # ==============================================================================
 # 6. KGR Artifact Exporters (CSV, JSON, multi-sheet XLSX)
 # ==============================================================================
+
+
+def test_workbook_exports_all_seven_results(tmp_path: Path) -> None:
+    digest = hashlib.sha256(b"nist-regression-143").hexdigest()
+    bits = f"{int(digest, 16):0256b}"
+    result = evaluate_key_randomness(bits, "quant_2bit", "Alice", "source", digest)
+    batch = MultiPathNISTResult(NISTConfig(), {"quant_2bit": {"Alice": [result]}})
+    out = export_evaluation_workbook_xlsx(batch, MultiPathKGRResult(KGRConfig(), {}), tmp_path / "seven.xlsx")
+
+    book = openpyxl.load_workbook(out, read_only=True, data_only=True)
+    try:
+        headers, values = book["NIST Randomness"].values
+        row = dict(zip(headers, values))
+        assert headers[18] == "Overall Accepted"
+        assert row["Key Hex Digest"] == digest
+        assert row["Overall Accepted"] == "REJECTED"
+        assert row["Cumulative Sums Forward Pass"] == "FAIL"
+        assert row["Cumulative Sums Reverse Pass"] == "PASS"
+        labels = ("Monobit", "Runs", "ApEn", "Block Frequency",
+                  "Cumulative Sums Forward", "Cumulative Sums Reverse", "Longest Run of Ones")
+        results = (result.monobit, result.runs, result.approximate_entropy, result.block_frequency,
+                   result.cusum_forward, result.cusum_reverse, result.longest_run_of_ones)
+        stats = ("s_obs", "Vn(obs)", "chi^2", "chi^2", "z", "z", "chi^2")
+        assert sum(name.endswith(" P-val") for name in headers) == 7
+        for label, statistic, test in zip(labels, stats, results):
+            assert row[f"{label} P-val"] == pytest.approx(test.p_value, rel=2e-14, abs=0)
+            assert row[f"{label} {statistic}"] == pytest.approx(test.statistic, rel=2e-14, abs=0)
+            assert row[f"{label} Pass"] == ("PASS" if test.passed else "FAIL")
+            if label != "Monobit":
+                assert row[f"{label} Reason"] == test.reason
+    finally:
+        book.close()
+
+
+def test_workbook_marks_missing_and_inapplicable_tests(tmp_path: Path) -> None:
+    config = NISTConfig(alpha=0.02, approximate_entropy_m=1, block_frequency_m=8)
+    result = evaluate_key_randomness("01" * 128, "quant_2bit", "Alice", "source", "55" * 32, config=config)
+    legacy = replace(result, chunk_index=1, block_frequency=None)
+    batch = MultiPathNISTResult(config, {"quant_2bit": {"Alice": [result, legacy]}})
+    out = export_evaluation_workbook_xlsx(batch, MultiPathKGRResult(KGRConfig(), {}), tmp_path / "states.xlsx")
+    book = openpyxl.load_workbook(out, read_only=True, data_only=True)
+    try:
+        headers, current, old = book["NIST Randomness"].values
+        for values, decision in ((current, "N/A"), (old, "NOT RUN")):
+            row = dict(zip(headers, values))
+            assert row["Block Frequency P-val"] is None
+            assert row["Block Frequency chi^2"] is None
+            assert row["Block Frequency Pass"] == decision
+            assert row["Block Frequency Reason"]
+        meta = dict(book["Config & Disclaimers"].values)
+        assert meta["Significance level (alpha)"] == 0.02
+        assert "M=8" in meta["Block Frequency"]
+        assert "m=1" in meta["Approximate Entropy Test"]
+    finally:
+        book.close()
 
 
 def test_kgr_exporters(tmp_path: Path) -> None:
@@ -369,3 +427,10 @@ def test_cli_nist_and_kgr_execution(tmp_path: Path) -> None:
     assert kgr_csv.exists()
     assert kgr_json.exists()
     assert eval_xlsx.exists()
+    book = openpyxl.load_workbook(eval_xlsx, read_only=True)
+    try:
+        headings = next(book["NIST Randomness"].values)
+        assert sum(name.endswith(" P-val") for name in headings) == 7
+        assert book["NIST Randomness"].max_row == 333
+    finally:
+        book.close()

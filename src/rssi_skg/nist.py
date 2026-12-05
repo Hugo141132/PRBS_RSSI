@@ -11,6 +11,9 @@ Governing Specification:
         - Section 2.1: Frequency (Monobit) Test
         - Section 2.3: Runs Test
         - Section 2.12: Approximate Entropy Test
+    Additional tests specified directly by NIST SP 800-22 Rev. 1a:
+        §§2.2/3.2 Block Frequency, §§2.13/3.13 Cumulative Sums (both directions),
+        and §§2.4/3.4 Longest Run of Ones in a Block.
 
 Mathematical Formulation & Governing Equations:
     1. Frequency (Monobit) Test (PA.pdf Eqs 3.65–3.66, NIST Section 2.1):
@@ -63,9 +66,7 @@ Documentation Discrepancies & Errata Notes:
 
 Scientific & Disclaimer Scope:
     Evaluated keys originate from synthetic indoor dummy RSSI data.
-    Passing these three NIST tests on individual 256-bit keys confirms software
-    algorithmic validity, but does NOT establish true physical entropy, cryptographic
-    secrecy, or a full 15-test NIST suite certification.
+    The seven per-key outcomes describe statistical properties of the synthetic digests.
 """
 
 from __future__ import annotations
@@ -75,9 +76,9 @@ from dataclasses import dataclass, field
 import json
 import math
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
-from scipy.special import erfc, gammaincc
+from scipy.special import erfc, gammaincc, ndtr
 
 from rssi_skg.privacy_amplification import (
     MultiPathPrivacyAmplificationResult,
@@ -86,14 +87,14 @@ from rssi_skg.privacy_amplification import (
 
 NIST_DEFAULT_ALPHA: float = 0.01
 NIST_DEFAULT_APEN_M: int = 2
+NIST_DEFAULT_BLOCK_FREQUENCY_M: int = 32
 NIST_MIN_RECOMMENDED_LENGTH: int = 100
 CHI2_NEGATIVE_TOLERANCE: float = -1e-9
 
 RESEARCH_DISCLAIMER_NIST: str = (
     "Dummy-data software validation only. Statistical testing of 256-bit SHA-256 keys "
-    "evaluates algorithmic compliance with NIST SP 800-22 Rev. 1a (PA.pdf Eqs 3.65–3.73). "
-    "Passing three statistical tests on synthetic dummy keys does NOT imply physical min-entropy, "
-    "cryptographic secrecy, or a comprehensive 15-test NIST suite pass."
+    "reports seven p-values from six NIST SP 800-22 Rev. 1a tests. "
+    "Estimation of source entropy and assessment of secrecy require separate evidence."
 )
 
 
@@ -126,16 +127,22 @@ class NISTConfig:
     approximate_entropy_m: int = NIST_DEFAULT_APEN_M
     min_length: int = NIST_MIN_RECOMMENDED_LENGTH
     disclaimer: str = RESEARCH_DISCLAIMER_NIST
+    block_frequency_m: int = NIST_DEFAULT_BLOCK_FREQUENCY_M
 
     def to_metadata_dict(self) -> dict[str, Any]:
         """Convert configuration to metadata dictionary."""
         return {
             "significance_level_alpha": self.alpha,
             "approximate_entropy_m": self.approximate_entropy_m,
+            "block_frequency_m": self.block_frequency_m,
             "min_recommended_length": self.min_length,
             "governing_specifications": {
                 "frequency_monobit": "PA.pdf Eq (3.65)–(3.66), NIST SP 800-22 Rev. 1a Sec 2.1",
                 "runs": "PA.pdf Eq (3.67)–(3.69), NIST SP 800-22 Rev. 1a Sec 2.3",
+                "block_frequency": "NIST SP 800-22 Rev. 1a §§2.2 and 3.2",
+                "cusum_forward": "NIST SP 800-22 Rev. 1a §§2.13 and 3.13, mode 0",
+                "cusum_reverse": "NIST SP 800-22 Rev. 1a §§2.13 and 3.13, mode 1",
+                "longest_run_of_ones": "NIST SP 800-22 Rev. 1a §§2.4 and 3.4",
                 "approximate_entropy": "PA.pdf Eq (3.70)–(3.73), NIST SP 800-22 Rev. 1a Sec 2.12",
             },
             "disclaimer": self.disclaimer,
@@ -156,6 +163,12 @@ class NISTTestResult:
     reason: str | None = None
 
 
+_TEST_NAMES = (
+    "monobit", "runs", "approximate_entropy", "block_frequency",
+    "cusum_forward", "cusum_reverse", "longest_run_of_ones",
+)
+
+
 @dataclass(frozen=True)
 class KeyRandomnessResult:
     """Container holding complete NIST evaluation for a single 256-bit key."""
@@ -173,10 +186,20 @@ class KeyRandomnessResult:
     chunk_index: int = 0
     pair_name: str | None = None
 
+    # Earlier callers can still construct a historical three-result record.
+    block_frequency: NISTTestResult | None = None
+    cusum_forward: NISTTestResult | None = None
+    cusum_reverse: NISTTestResult | None = None
+    longest_run_of_ones: NISTTestResult | None = None
+
+    @property
+    def tests(self) -> dict[str, NISTTestResult | None]:
+        return {name: getattr(self, name) for name in _TEST_NAMES}
+
     @property
     def all_applicable(self) -> bool:
-        """True if all three NIST tests were applicable."""
-        return self.monobit.applicable and self.runs.applicable and self.approximate_entropy.applicable
+        """True when every outcome required by the current profile is present and applicable."""
+        return all(test is not None and test.applicable for test in self.tests.values())
 
 
 @dataclass(frozen=True)
@@ -200,7 +223,7 @@ class ChannelRandomnessResult:
 
     @property
     def accepted_chunks_count(self) -> int:
-        """Number of chunk keys that passed all three NIST tests."""
+        """Number of chunk keys that met the overall acceptance rule."""
         return sum(1 for k in self.chunk_evaluations if k.overall_accepted)
 
     @property
@@ -535,6 +558,130 @@ def approximate_entropy_test(
     )
 
 
+def _test_outcome(
+    name: str, statistic: float, p_value: float, alpha: float, details: dict[str, Any]
+) -> NISTTestResult:
+    passed = p_value >= alpha
+    reason = None if passed else f"P-value ({p_value:.6g}) < alpha ({alpha})."
+    return NISTTestResult(name, statistic, p_value, True, passed, alpha, details, reason)
+
+
+def _not_applicable(
+    name: str, alpha: float, details: dict[str, Any], reason: str
+) -> NISTTestResult:
+    return NISTTestResult(name, 0.0, 0.0, False, False, alpha, details, reason)
+
+
+def block_frequency_test(
+    bitstream: str, m: int = NIST_DEFAULT_BLOCK_FREQUENCY_M,
+    alpha: float = NIST_DEFAULT_ALPHA, *, enforce_recommendations: bool = True,
+) -> NISTTestResult:
+    """SP 800-22 §§2.2, 3.2. Set enforce_recommendations=False for worked examples."""
+    validate_bitstream(bitstream)
+    if type(m) is not int or m < 1:
+        raise ValueError("Block length m must be a positive integer.")
+    n = len(bitstream)
+    blocks, remainder = divmod(n, m)
+    details = {"n": n, "M": m, "N": blocks, "discarded_bits": remainder}
+    name = "Block Frequency"
+    if blocks == 0:
+        return _not_applicable(name, alpha, details, "At least one complete block is required.")
+    if enforce_recommendations and (n < 100 or m < 20 or 100 * m <= n or blocks >= 100):
+        return _not_applicable(
+            name, alpha, details, "NIST §2.2.7 recommends n >= 100, M >= 20, M > 0.01n and N < 100.",
+        )
+    deviations = (
+        (bitstream.count("1", start, start + m) / m - 0.5) ** 2
+        for start in range(0, blocks * m, m)
+    )
+    chi2 = 4 * m * math.fsum(deviations)
+    p_value = float(gammaincc(blocks / 2, chi2 / 2))
+    return _test_outcome(name, chi2, p_value, alpha, details)
+
+
+def cumulative_sums_test(
+    bitstream: str, *, reverse: bool = False, alpha: float = NIST_DEFAULT_ALPHA,
+) -> NISTTestResult:
+    """SP 800-22 §§2.13, 3.13. Report the unscaled maximum absolute partial sum."""
+    validate_bitstream(bitstream)
+    n = len(bitstream)
+    mode = "reverse" if reverse else "forward"
+    name = f"Cumulative Sums ({mode.title()})"
+    details = {"n": n, "mode": mode}
+    if n < NIST_MIN_RECOMMENDED_LENGTH:
+        return _not_applicable(name, alpha, details, "NIST §2.13.7 recommends n >= 100.")
+
+    partial_sum = 0
+    z = 0
+    bits = reversed(bitstream) if reverse else iter(bitstream)
+    for bit in bits:
+        partial_sum += 1 if bit == "1" else -1
+        z = max(z, abs(partial_sum))
+
+    scale = z / math.sqrt(n)
+    # Integer k within the two finite summation intervals in §2.13.4.
+    last = (n - z) // (4 * z)
+    first_a = -last
+    first_b = -((n + 3 * z) // (4 * z))
+
+    def normal_interval(left: int, right: int) -> float:
+        # Reflect positive intervals into the lower tail to avoid subtracting two near-ones.
+        if left >= 0:
+            left, right = -right, -left
+        return float(ndtr(right * scale) - ndtr(left * scale))
+
+    # Extract k=0 from the first sum: 1 - [Phi(a)-Phi(-a)] = 2 Phi(-a).
+    # This preserves very small p-values even for constant keys.
+    rest_a = math.fsum(
+        normal_interval(4 * k - 1, 4 * k + 1)
+        for k in range(first_a, last + 1) if k != 0
+    )
+    sum_b = math.fsum(normal_interval(4 * k + 1, 4 * k + 3) for k in range(first_b, last + 1))
+    probability = math.fsum((2 * float(ndtr(-scale)), -rest_a, sum_b))
+    p_value = min(1.0, max(0.0, probability))  # Bound floating-point roundoff.
+    return _test_outcome(name, float(z), p_value, alpha, details)
+
+
+def longest_run_of_ones_test(bitstream: str, alpha: float = NIST_DEFAULT_ALPHA) -> NISTTestResult:
+    """SP 800-22 §§2.4, 3.4. Classify the longest 1-run of each complete block."""
+    validate_bitstream(bitstream)
+    n = len(bitstream)
+    name = "Longest Run of Ones in a Block"
+    if n < 128:
+        return _not_applicable(name, alpha, {"n": n}, "NIST §2.4.2 requires n >= 128.")
+    if n < 6272:
+        m, first_class = 8, 1
+        # Exact §3.4 probabilities for M=8 (55, 94, 59, 48 of 256 blocks).
+        probabilities = (55 / 256, 94 / 256, 59 / 256, 48 / 256)
+    elif n < 750_000:
+        m, first_class = 128, 4
+        probabilities = (0.1174035788, 0.242955959, 0.249363483, 0.17517706,
+                         0.102701071, 0.112398847)
+    else:
+        m, first_class = 10_000, 10
+        probabilities = (0.0882, 0.2092, 0.2483, 0.1933, 0.1208, 0.0675, 0.0727)
+
+    blocks, remainder = divmod(n, m)
+    degrees = len(probabilities) - 1
+    counts = [0] * (degrees + 1)
+    for start in range(0, blocks * m, m):
+        block = bitstream[start : start + m]
+        longest = max(map(len, block.split("0")))
+        category = min(degrees, max(0, longest - first_class))
+        counts[category] += 1
+
+    chi2 = math.fsum(
+        (observed - blocks * probability) ** 2 / (blocks * probability)
+        for observed, probability in zip(counts, probabilities)
+    )
+    details = {
+        "n": n, "M": m, "N": blocks, "discarded_bits": remainder,
+        "K": degrees, "counts": counts, "probabilities": list(probabilities),
+    }
+    p_value = float(gammaincc(degrees / 2, chi2 / 2))
+    return _test_outcome(name, chi2, p_value, alpha, details)
+
+
 def evaluate_key_randomness(
     bitstream: str,
     path_name: str,
@@ -545,9 +692,9 @@ def evaluate_key_randomness(
     pair_name: str | None = None,
     config: NISTConfig | None = None,
 ) -> KeyRandomnessResult:
-    """Evaluate all three NIST randomness tests for a single derived key.
+    """Evaluate the seven NIST randomness outcomes for a single derived key.
 
-    Overall acceptance strictly requires all three tests to be applicable AND passed.
+    Overall acceptance requires seven applicable results with p >= alpha.
 
     Args:
         bitstream: 256-bit binary key string.
@@ -564,19 +711,15 @@ def evaluate_key_randomness(
     """
     cfg = config if config is not None else NISTConfig()
 
-    res_mono = monobit_test(bitstream, alpha=cfg.alpha)
-    res_runs = runs_test(bitstream, alpha=cfg.alpha)
-    res_apen = approximate_entropy_test(bitstream, m=cfg.approximate_entropy_m, alpha=cfg.alpha)
-
-    # Overall acceptance requires all three tests to be applicable and passed
-    overall = (
-        res_mono.applicable
-        and res_mono.passed
-        and res_runs.applicable
-        and res_runs.passed
-        and res_apen.applicable
-        and res_apen.passed
-    )
+    tests = {
+        "monobit": monobit_test(bitstream, alpha=cfg.alpha),
+        "runs": runs_test(bitstream, alpha=cfg.alpha),
+        "approximate_entropy": approximate_entropy_test(bitstream, m=cfg.approximate_entropy_m, alpha=cfg.alpha),
+        "block_frequency": block_frequency_test(bitstream, m=cfg.block_frequency_m, alpha=cfg.alpha),
+        "cusum_forward": cumulative_sums_test(bitstream, alpha=cfg.alpha),
+        "cusum_reverse": cumulative_sums_test(bitstream, reverse=True, alpha=cfg.alpha),
+        "longest_run_of_ones": longest_run_of_ones_test(bitstream, alpha=cfg.alpha),
+    }
 
     return KeyRandomnessResult(
         path_name=path_name,
@@ -585,10 +728,8 @@ def evaluate_key_randomness(
         key_length=len(bitstream),
         key_hex=key_hex,
         key_bin=bitstream,
-        monobit=res_mono,
-        runs=res_runs,
-        approximate_entropy=res_apen,
-        overall_accepted=overall,
+        **tests,
+        overall_accepted=all(result.applicable and result.passed for result in tests.values()),
         chunk_index=chunk_index,
         pair_name=pair_name,
     )
@@ -661,73 +802,39 @@ def export_nist_metrics_csv(
     nist_result: MultiPathNISTResult,
     output_path: str | Path,
 ) -> Path:
-    """Export detailed NIST test statistics, p-values, applicability, and pass/fail to CSV.
-
-    Columns:
-        path, channel, channel_role, chunk_index, pair, key_length, key_hex,
-        monobit_stat, monobit_p_value, monobit_applicable, monobit_passed,
-        runs_stat, runs_p_value, runs_applicable, runs_passed, runs_reason,
-        apen_stat, apen_p_value, apen_applicable, apen_passed, apen_reason,
-        overall_accepted
-    """
+    """Write one row per digest, preserving the original column names and precision."""
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-
-    fieldnames = [
-        "path",
-        "channel",
-        "channel_role",
-        "chunk_index",
-        "pair",
-        "key_length",
-        "key_hex",
-        "monobit_stat",
-        "monobit_p_value",
-        "monobit_applicable",
-        "monobit_passed",
-        "runs_stat",
-        "runs_p_value",
-        "runs_applicable",
-        "runs_passed",
-        "runs_reason",
-        "apen_stat",
-        "apen_p_value",
-        "apen_applicable",
-        "apen_passed",
-        "apen_reason",
-        "overall_accepted",
-    ]
+    fieldnames = ["path", "channel", "channel_role", "chunk_index", "pair", "key_length", "key_hex"]
+    for name in _TEST_NAMES:
+        prefix = "apen" if name == "approximate_entropy" else name
+        fieldnames.extend(f"{prefix}_{suffix}" for suffix in ("stat", "p_value", "applicable", "passed"))
+        if name != "monobit":
+            fieldnames.append(f"{prefix}_reason")
+        if name == "approximate_entropy":
+            fieldnames.append("overall_accepted")  # Keep its original CSV position.
 
     with open(out, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         for res in nist_result.all_results:
-            writer.writerow(
-                {
-                    "path": res.path_name,
-                    "channel": res.channel_name,
-                    "channel_role": res.channel_role,
-                    "chunk_index": res.chunk_index,
-                    "pair": res.pair_name or "",
-                    "key_length": res.key_length,
-                    "key_hex": res.key_hex,
-                    "monobit_stat": round(res.monobit.statistic, 6),
-                    "monobit_p_value": round(res.monobit.p_value, 6),
-                    "monobit_applicable": "TRUE" if res.monobit.applicable else "FALSE",
-                    "monobit_passed": "TRUE" if res.monobit.passed else "FALSE",
-                    "runs_stat": round(res.runs.statistic, 6),
-                    "runs_p_value": round(res.runs.p_value, 6),
-                    "runs_applicable": "TRUE" if res.runs.applicable else "FALSE",
-                    "runs_passed": "TRUE" if res.runs.passed else "FALSE",
-                    "runs_reason": res.runs.reason or "",
-                    "apen_stat": round(res.approximate_entropy.statistic, 6),
-                    "apen_p_value": round(res.approximate_entropy.p_value, 6),
-                    "apen_applicable": "TRUE" if res.approximate_entropy.applicable else "FALSE",
-                    "apen_passed": "TRUE" if res.approximate_entropy.passed else "FALSE",
-                    "apen_reason": res.approximate_entropy.reason or "",
-                    "overall_accepted": "TRUE" if res.overall_accepted else "FALSE",
-                }
-            )
+            row = {
+                "path": res.path_name, "channel": res.channel_name, "channel_role": res.channel_role,
+                "chunk_index": res.chunk_index, "pair": res.pair_name or "",
+                "key_length": res.key_length, "key_hex": res.key_hex,
+                "overall_accepted": "TRUE" if res.overall_accepted else "FALSE",
+            }
+            for name, test in res.tests.items():
+                if test is None:
+                    continue
+                prefix = "apen" if name == "approximate_entropy" else name
+                row[f"{prefix}_stat"] = round(test.statistic, 6)
+                row[f"{prefix}_p_value"] = round(test.p_value, 6)
+                row[f"{prefix}_applicable"] = "TRUE" if test.applicable else "FALSE"
+                row[f"{prefix}_passed"] = "TRUE" if test.passed else "FALSE"
+                if name != "monobit":
+                    row[f"{prefix}_reason"] = test.reason or ""
+            writer.writerow(row)
     return out
 
 
@@ -751,27 +858,12 @@ def export_nist_config_json(
                 "pair": res.pair_name,
                 "overall_accepted": res.overall_accepted,
                 "tests": {
-                    "monobit": {
-                        "statistic": res.monobit.statistic,
-                        "p_value": res.monobit.p_value,
-                        "applicable": res.monobit.applicable,
-                        "passed": res.monobit.passed,
-                        "reason": res.monobit.reason,
-                    },
-                    "runs": {
-                        "statistic": res.runs.statistic,
-                        "p_value": res.runs.p_value,
-                        "applicable": res.runs.applicable,
-                        "passed": res.runs.passed,
-                        "reason": res.runs.reason,
-                    },
-                    "approximate_entropy": {
-                        "statistic": res.approximate_entropy.statistic,
-                        "p_value": res.approximate_entropy.p_value,
-                        "applicable": res.approximate_entropy.applicable,
-                        "passed": res.approximate_entropy.passed,
-                        "reason": res.approximate_entropy.reason,
-                    },
+                    name: {
+                        "statistic": test.statistic, "p_value": test.p_value,
+                        "applicable": test.applicable, "passed": test.passed,
+                        "reason": test.reason, "details": test.details,
+                    }
+                    for name, test in res.tests.items() if test is not None
                 },
             }
         )
@@ -800,5 +892,4 @@ def export_nist_config_json(
 
     with open(out, "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
-    return out
     return out

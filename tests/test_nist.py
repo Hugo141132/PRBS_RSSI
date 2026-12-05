@@ -9,15 +9,18 @@ Verifies:
 6. NIST official SP 800-22 Rev. 1a Section 2.12.8 reference test vector for Approximate Entropy (m=2).
 7. Approximate Entropy constraint enforcement (m < floor(log2(n)) - 5).
 8. Input validation (non-binary characters, non-string, empty string, short bitstreams n < 100, invalid m).
-9. KeyRandomnessResult overall acceptance logic (all three tests must be applicable AND passed).
-10. Full pipeline evaluation on dummy dataset across quant_2bit and prbs_2bit preserving channel/pair roles.
-11. Artifact exporters (CSV metrics and config JSON with scientific validation disclaimer).
+9. KeyRandomnessResult overall acceptance logic (all seven per-key outcomes must be applicable and pass).
+10. Full pipeline evaluation on dummy dataset across all four paths preserving channel/pair roles.
+11. Artifact exporters (CSV metrics and config JSON).
+12. Block Frequency, both Cusum directions, and Longest Run against §§2.2, 2.13, 2.4 and Appendix B.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -30,11 +33,15 @@ from rssi_skg.nist import (
     NIST_DEFAULT_APEN_M,
     NIST_MIN_RECOMMENDED_LENGTH,
     SCIENTIFIC_DISCLAIMER,
+    ChannelRandomnessResult,
     KeyRandomnessResult,
     MultiPathNISTResult,
     NISTConfig,
     NISTTestResult,
     approximate_entropy_test,
+    block_frequency_test,
+    cumulative_sums_test,
+    longest_run_of_ones_test,
     evaluate_key_randomness,
     evaluate_pa_keys_randomness,
     export_nist_config_json,
@@ -308,13 +315,139 @@ def test_nist_length_rejection() -> None:
     assert res_a.passed is False
 
 
+# Four new outcomes from three NIST tests. Both Cusum directions have a p-value.
+ADDITIONAL_OUTCOMES = (
+    "block_frequency", "cusum_forward", "cusum_reverse", "longest_run_of_ones",
+)
+
+
+def test_block_frequency_reference_and_256_bit_profile() -> None:
+    # §2.2.8 deliberately uses a smaller M than the §2.2.7 recommendation.
+    example = block_frequency_test(NIST_REF_100_BITS, m=10, enforce_recommendations=False)
+    assert example.statistic == pytest.approx(7.2)
+    assert example.p_value == pytest.approx(0.706438, abs=5e-7)
+    assert example.passed
+    assert not block_frequency_test(NIST_REF_100_BITS, m=10).applicable
+
+    # Eight complete balanced blocks. The extra trailing 1 must be discarded.
+    balanced = block_frequency_test("01" * 128 + "1")
+    assert (balanced.details["M"], balanced.details["N"], balanced.details["discarded_bits"]) == (32, 8, 1)
+    assert balanced.statistic == 0 and balanced.p_value == 1
+    assert not block_frequency_test("01" * 49).applicable
+    assert not block_frequency_test("01" * 1600, m=32).applicable
+
+
+@pytest.mark.parametrize(("reverse", "expected_z", "expected_p"), [
+    (False, 16, 0.219194), (True, 19, 0.114866),
+])
+def test_cusum_reference_and_direction(reverse: bool, expected_z: int, expected_p: float) -> None:
+    result = cumulative_sums_test(NIST_REF_100_BITS, reverse=reverse)
+    assert result.applicable and result.passed
+    assert result.statistic == expected_z
+    assert result.p_value == pytest.approx(expected_p, abs=5e-7)
+    mirror = cumulative_sums_test(NIST_REF_100_BITS[::-1], reverse=not reverse)
+    assert mirror.p_value == result.p_value
+    assert not cumulative_sums_test("1" * 99, reverse=reverse).applicable
+
+
+def test_longest_run_reference_vector() -> None:
+    # Sixteen consecutive 8-bit blocks from §2.4.8, row-wise across the printed table.
+    bits = "".join((
+        "11001100", "00010101", "01101100", "01001100", "11100000", "00000010",
+        "01001101", "01010001", "00010011", "11010110", "10000000", "11010111",
+        "11001100", "11100110", "11011000", "10110010",
+    ))
+    result = longest_run_of_ones_test(bits)
+    assert result.applicable and result.passed
+    assert result.details["counts"] == [4, 9, 3, 0]
+    assert result.statistic == pytest.approx(4.882457, abs=5e-7)
+    assert result.p_value == pytest.approx(0.180609, abs=5e-7)
+    assert not longest_run_of_ones_test(bits[:-1]).applicable
+    assert longest_run_of_ones_test(bits + "1111111").details["counts"] == result.details["counts"]
+
+
+@pytest.mark.parametrize(("n", "m", "bins"), [
+    (128, 8, 4), (256, 8, 4), (6271, 8, 4),
+    (6272, 128, 6), (749999, 128, 6), (750000, 10000, 7),
+])
+def test_longest_run_block_regimes(n: int, m: int, bins: int) -> None:
+    result = longest_run_of_ones_test("1" * n)
+    assert result.applicable
+    assert result.details["M"] == m
+    assert result.details["N"] == n // m
+    assert result.details["discarded_bits"] == n % m
+    assert result.details["counts"] == [0] * (bins - 1) + [n // m]
+
+
+@pytest.mark.parametrize(("radicand", "published"), [
+    (2, (0.833222, 0.879009, 0.957206, 0.012117)),
+    (3, (0.473961, 0.917121, 0.689519, 0.446726)),
+])
+def test_nist_appendix_b_million_bits(radicand: int, published: tuple[float, ...]) -> None:
+    # Appendix B, examples 4 and 5. Include the leading integer bit of the square root.
+    n = 1_000_000
+    bits = format(math.isqrt(radicand << (2 * (n - 1))), "b")
+    assert len(bits) == n
+    outcomes = (
+        block_frequency_test(bits, m=128, enforce_recommendations=False),
+        cumulative_sums_test(bits), cumulative_sums_test(bits, reverse=True),
+        longest_run_of_ones_test(bits),
+    )
+    for result, expected in zip(outcomes, published):
+        assert result.applicable
+        assert result.p_value == pytest.approx(expected, abs=5e-7)
+
+
+@pytest.mark.parametrize(("seed", "failed_outcome"), [
+    (113, "block_frequency"), (143, "cusum_forward"),
+    (1216, "cusum_reverse"), (164, "longest_run_of_ones"),
+])
+def test_each_added_outcome_can_reject_a_key(seed: int, failed_outcome: str) -> None:
+    # Each deterministic digest passes six criteria and fails exactly the named one.
+    digest = hashlib.sha256(f"nist-regression-{seed}".encode()).hexdigest()
+    result = evaluate_key_randomness(f"{int(digest, 16):0256b}", "quant_2bit", "Alice", "source", digest)
+    assert result.all_applicable
+    assert set(result.tests) == {"monobit", "runs", "approximate_entropy", *ADDITIONAL_OUTCOMES}
+    assert {name for name, test in result.tests.items() if not test.passed} == {failed_outcome}
+    assert not result.overall_accepted
+
+
+def test_seven_outcomes_in_csv_and_json(tmp_path: Path) -> None:
+    digest = hashlib.sha256(b"nist-regression-143").hexdigest()
+    result = evaluate_key_randomness(f"{int(digest, 16):0256b}", "quant_2bit", "Alice", "source", digest)
+    channel = ChannelRandomnessResult("quant_2bit", "Alice", "source", [result])
+    batch = MultiPathNISTResult(NISTConfig(), {"quant_2bit": {"Alice": channel}})
+    csv_path = export_nist_metrics_csv(batch, tmp_path / "metrics.csv")
+    json_path = export_nist_config_json(batch, tmp_path / "metrics.json")
+
+    with csv_path.open(newline="", encoding="utf-8") as source:
+        row, = csv.DictReader(source)
+    metadata = json.loads(json_path.read_text(encoding="utf-8"))
+    record, = metadata["summary"]
+    assert metadata["nist_config"]["block_frequency_m"] == 32
+    assert set(record["tests"]) == {"monobit", "runs", "approximate_entropy", *ADDITIONAL_OUTCOMES}
+    for name, test in result.tests.items():
+        assert test is not None
+        prefix = "apen" if name == "approximate_entropy" else name
+        entry = record["tests"][name]
+        assert entry["statistic"] == test.statistic
+        assert entry["p_value"] == test.p_value
+        assert entry["applicable"] == test.applicable and entry["passed"] == test.passed
+        assert entry["reason"] == test.reason
+        assert float(row[f"{prefix}_p_value"]) == round(test.p_value, 6)
+        assert row[f"{prefix}_applicable"] == "TRUE"
+        assert row[f"{prefix}_passed"] == ("TRUE" if test.passed else "FALSE")
+    assert record["overall_accepted"] is False
+    assert row["overall_accepted"] == "FALSE"
+
+
 # ==============================================================================
 # 5. KeyRandomnessResult Overall Acceptance Logic
 # ==============================================================================
 
 
 def test_evaluate_key_randomness_acceptance() -> None:
-    """Verify overall acceptance strictly requires all three tests to pass and be applicable."""
+    """Verify the seven-outcome profile on passing and rejected keys."""
     # Highly skewed key (e.g. 250 ones and 6 zeros): fails Monobit and Runs prerequisite
     bad_key = "1" * 250 + "0" * 6
     res_bad = evaluate_key_randomness(
@@ -330,7 +463,6 @@ def test_evaluate_key_randomness_acceptance() -> None:
 
     # A balanced pseudo-random 256-bit key
     # Generated from standard SHA-256 of "seed"
-    import hashlib
     key_bytes = hashlib.sha256(b"skg_test_seed_12345").digest()
     key_bits = "".join(f"{b:08b}" for b in key_bytes)
     res_good = evaluate_key_randomness(
@@ -346,7 +478,18 @@ def test_evaluate_key_randomness_acceptance() -> None:
     assert res_good.runs.passed is True
     assert res_good.approximate_entropy.applicable is True
     assert res_good.approximate_entropy.passed is True
+    assert len(res_good.tests) == 7
+    assert res_good.all_applicable
+    assert all(t.passed for t in res_good.tests.values())
     assert res_good.overall_accepted is True
+
+    unsuitable_blocks = evaluate_key_randomness(
+        key_bits, "quant_2bit", "Alice", "source", key_bytes.hex(),
+        config=NISTConfig(block_frequency_m=8),
+    )
+    assert unsuitable_blocks.block_frequency.applicable is False
+    assert unsuitable_blocks.all_applicable is False
+    assert unsuitable_blocks.overall_accepted is False
 
 
 # ==============================================================================
@@ -386,6 +529,9 @@ def test_evaluate_pa_keys_randomness_dummy_data() -> None:
                 assert ck.monobit.applicable is True
                 assert ck.runs.applicable is True
                 assert ck.approximate_entropy.applicable is True
+                assert ck.all_applicable
+                assert len(ck.tests) == 7
+                assert ck.overall_accepted == all(t.passed for t in ck.tests.values())
 
         # Alice chunk acceptance
         alice_res = path_nist["Alice"]
@@ -447,6 +593,10 @@ def test_nist_exporters(tmp_path: Path) -> None:
         "apen_passed",
         "overall_accepted",
     }
+    expected_fields.update(
+        f"{name}_{suffix}" for name in ADDITIONAL_OUTCOMES
+        for suffix in ("stat", "p_value", "applicable", "passed", "reason")
+    )
     assert set(expected_fields).issubset(set(reader.fieldnames or []))
 
     # Verify JSON format and metadata

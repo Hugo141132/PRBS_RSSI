@@ -9,8 +9,7 @@ Governing Specification:
 Methodological Implementation Rules:
     1. Acceptance Rule (Eq 3.63):
        For each path, Alice's derived final key is counted once:
-           - N_accepted_bits = 256 if Alice's final key passes all three NIST tests
-             (Frequency Monobit, Runs, Approximate Entropy) and all three were applicable.
+           - N_accepted_bits = 256 if Alice's final key has seven applicable NIST outcomes and every p-value is at least alpha.
            - N_accepted_bits = 0 if any NIST test fails or is not applicable.
        Accepted KGR is then computed as:
            KGR_accepted = N_accepted_bits / T (bps)
@@ -75,6 +74,7 @@ from rssi_skg.nist import (
     KeyRandomnessResult,
     MultiPathNISTResult,
     NISTConfig,
+    NISTTestResult,
     evaluate_key_randomness,
 )
 from rssi_skg.prbs import PRBSConfig, expand_channels_prbs
@@ -785,6 +785,15 @@ def export_kgr_config_json(
     return out
 
 
+def _xlsx_nist_cells(test: NISTTestResult | None) -> list[Any]:
+    """Statistic, p-value, decision and reason for one workbook result."""
+    if test is None:
+        return [None, None, "NOT RUN", "Outcome absent from this record."]
+    if not test.applicable:
+        return [None, None, "N/A", test.reason]
+    return [test.statistic, test.p_value, "PASS" if test.passed else "FAIL", test.reason]
+
+
 def export_evaluation_workbook_xlsx(
     nist_result: MultiPathNISTResult,
     kgr_result: MultiPathKGRResult,
@@ -890,6 +899,15 @@ def export_evaluation_workbook_xlsx(
         "ApEn Reason",
         "Overall Accepted",
     ]
+    # Append columns after Overall Accepted to preserve existing Excel references.
+    extra_tests = (
+        ("block_frequency", "Block Frequency", "chi^2"),
+        ("cusum_forward", "Cumulative Sums Forward", "z"),
+        ("cusum_reverse", "Cumulative Sums Reverse", "z"),
+        ("longest_run_of_ones", "Longest Run of Ones", "chi^2"),
+    )
+    for _, label, statistic in extra_tests:
+        headers2.extend([f"{label} {statistic}", f"{label} P-val", f"{label} Pass", f"{label} Reason"])
     ws2.append(headers2)
     for col_idx in range(1, len(headers2) + 1):
         cell = ws2.cell(row=1, column=col_idx)
@@ -898,29 +916,18 @@ def export_evaluation_workbook_xlsx(
         cell.alignment = center_align
 
     for r_idx, res in enumerate(nist_result.all_results, start=2):
-        ws2.append(
-            [
-                res.path_name,
-                res.pair_name or "",
-                res.channel_name,
-                res.channel_role,
-                res.chunk_index,
-                res.key_length,
-                res.key_hex,
-                round(res.monobit.statistic, 4),
-                round(res.monobit.p_value, 6),
-                "PASS" if res.monobit.passed else "FAIL",
-                round(res.runs.statistic, 4),
-                round(res.runs.p_value, 6),
-                "PASS" if res.runs.passed else "FAIL",
-                res.runs.reason or "",
-                round(res.approximate_entropy.statistic, 4),
-                round(res.approximate_entropy.p_value, 6),
-                "PASS" if res.approximate_entropy.passed else "FAIL",
-                res.approximate_entropy.reason or "",
-                "ACCEPTED" if res.overall_accepted else "REJECTED",
-            ]
-        )
+        row = [
+            res.path_name, res.pair_name or "", res.channel_name, res.channel_role,
+            res.chunk_index, res.key_length, res.key_hex,
+            *_xlsx_nist_cells(res.monobit)[:3],
+            *_xlsx_nist_cells(res.runs),
+            *_xlsx_nist_cells(res.approximate_entropy),
+            "ACCEPTED" if res.overall_accepted else "REJECTED",
+        ]
+        tests = res.tests
+        for name, _, _ in extra_tests:
+            row.extend(_xlsx_nist_cells(tests[name]))
+        ws2.append(row)
         for c_idx in range(1, len(headers2) + 1):
             c = ws2.cell(row=r_idx, column=c_idx)
             if c_idx == 7:
@@ -930,8 +937,13 @@ def export_evaluation_workbook_xlsx(
                 c.alignment = left_align
             else:
                 c.font = data_font
-                c.alignment = center_align if c_idx not in (1, 2, 3, 4, 14, 18) else left_align
+                heading = headers2[c_idx - 1]
+                c.alignment = left_align if c_idx <= 4 or heading.endswith(" Reason") else center_align
+                if heading.endswith(" P-val"):
+                    c.number_format = "[<0.000001]0.000E+00;0.000000"
 
+    ws2.freeze_panes = "D2"
+    ws2.auto_filter.ref = ws2.dimensions
     for col in ws2.columns:
         max_len = max(len(str(cell.value or "")) for cell in col)
         col_letter = get_column_letter(col[0].column)
@@ -951,9 +963,15 @@ def export_evaluation_workbook_xlsx(
     meta_rows = [
         ("KGR Formulation", "PA.pdf Section 3.2.8.b, Equation (3.63): KGR = N_bit / T (bps)"),
         ("Single-Accounting Rule", "Alice's chunks counted once (256 bits per passed chunk). Bob's matching chunks are not duplicate-counted."),
-        ("Frequency (Monobit) Test", "PA.pdf Eq (3.65)–(3.66), NIST SP 800-22 Rev. 1a Sec 2.1 (alpha=0.01)"),
+        ("Significance level (alpha)", nist_result.config.alpha),
+        ("Overall Accepted", "All seven outcomes are applicable and each p-value is at least alpha."),
+        ("Frequency (Monobit) Test", "PA.pdf Eq (3.65)–(3.66), NIST SP 800-22 Rev. 1a Sec 2.1"),
         ("Runs Test", "PA.pdf Eq (3.67)–(3.69), NIST SP 800-22 Rev. 1a Sec 2.3 (prerequisite: |pi - 0.5| < 2/sqrt(n))"),
-        ("Approximate Entropy Test", "PA.pdf Eq (3.70)–(3.73), NIST SP 800-22 Rev. 1a Sec 2.12 (m=2, alpha=0.01)"),
+        ("Approximate Entropy Test", f"PA.pdf Eq (3.70)–(3.73), NIST Sec 2.12, m={nist_result.config.approximate_entropy_m}"),
+        ("Block Frequency", f"NIST Sec 2.2, block size M={nist_result.config.block_frequency_m}"),
+        ("Cumulative Sums Forward", "NIST Sec 2.13, mode 0, from the first bit"),
+        ("Cumulative Sums Reverse", "NIST Sec 2.13, mode 1, from the last bit"),
+        ("Longest Run of Ones", "NIST Sec 2.4, block size depends on sequence length (M=8 for a 256-bit key)"),
         ("Timer Start Boundary", TIMER_START_BOUNDARY),
         ("Timer End Boundary", TIMER_END_BOUNDARY),
         ("Timer Exclusions", "Raw data reading/parsing, plotting/rendering, CSV/JSON/XLSX exports, NIST evaluation, Eve channels"),

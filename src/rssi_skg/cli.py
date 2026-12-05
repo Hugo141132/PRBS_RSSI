@@ -263,6 +263,7 @@ def run_correlation_analysis(
     kgr_config_output: str | Path | None = None,
     evaluation_xlsx_output: str | Path | None = None,
     return_kgr_result: bool = False,
+    inherit_stage_figures: bool = True,
 ) -> Any:
     """Execute correlation analysis on the given workbook, optionally filtering, quantizing, expanding via PRBS, reconciling, and saving artifacts.
 
@@ -270,6 +271,7 @@ def run_correlation_analysis(
         input_path: Path to the Excel workbook.
         output_path: Optional path to save resulting CSV.
         figure_prefix: Optional file prefix to export PNG (300 dpi) and PDF figures.
+        inherit_stage_figures: Derive downstream plot names from a shared figure prefix.
         data_kind: Data category tag, default 'dummy'.
         enable_filter: If True, execute Modified Sage–Husa Adaptive Kalman Filter stage.
         filter_config: Optional FilterConfig instance (uses defaults if None).
@@ -497,7 +499,7 @@ def run_correlation_analysis(
             )
 
         effective_quant_fig_prefix = quantize_figure_prefix
-        if effective_quant_fig_prefix is None and figure_prefix is not None:
+        if effective_quant_fig_prefix is None and inherit_stage_figures and figure_prefix is not None:
             p_str = str(figure_prefix)
             if p_str.endswith("_filtered"):
                 effective_quant_fig_prefix = p_str[: -len("_filtered")] + "_quantization"
@@ -552,7 +554,7 @@ def run_correlation_analysis(
             )
 
         effective_prbs_fig_prefix = prbs_figure_prefix
-        if effective_prbs_fig_prefix is None and figure_prefix is not None:
+        if effective_prbs_fig_prefix is None and inherit_stage_figures and figure_prefix is not None:
             p_str = str(figure_prefix)
             if p_str.endswith("_filtered"):
                 effective_prbs_fig_prefix = p_str[: -len("_filtered")] + "_prbs_kar"
@@ -607,7 +609,7 @@ def run_correlation_analysis(
             )
 
         effective_rec_fig_prefix = reconcile_figure_prefix
-        if effective_rec_fig_prefix is None and figure_prefix is not None:
+        if effective_rec_fig_prefix is None and inherit_stage_figures and figure_prefix is not None:
             p_str = str(figure_prefix)
             sub_suffix = "_reconciliation"
             if p_str.endswith("_filtered"):
@@ -661,7 +663,7 @@ def run_correlation_analysis(
             )
 
         effective_pa_fig_prefix = pa_figure_prefix
-        if effective_pa_fig_prefix is None and figure_prefix is not None:
+        if effective_pa_fig_prefix is None and inherit_stage_figures and figure_prefix is not None:
             p_str = str(figure_prefix)
             sub_suffix = "_pa_comparison"
             if p_str.endswith("_filtered"):
@@ -761,6 +763,83 @@ def run_correlation_analysis(
 
 
 
+# Filename suffixes used by the CLI when no export paths are supplied.
+_STAGE_EXPORTS = {
+    "correlation": {"output": "correlation.csv", "figure_prefix": "correlation"},
+    "filter": {
+        "output": "filtered_correlation.csv", "figure_prefix": "filtered",
+        "filtered_samples_output": "filtered_samples.csv", "filter_config_output": "filter_config.json",
+    },
+    "quantization": {
+        "quantized_samples_output": "quantized_samples.csv", "quantized_segments_output": "quantized_segments.csv",
+        "quantized_bitstreams_output": "quantized_bitstreams.csv", "quantize_metrics_output": "quantize_metrics.csv",
+        "quantize_config_output": "quantize_config.json", "quantized_xlsx_output": "quantized.xlsx",
+        "quantize_figure_prefix": "quantization",
+    },
+    "prbs": {
+        "prbs_samples_output": "prbs_samples.csv", "prbs_bitstreams_output": "prbs_bitstreams.csv",
+        "prbs_metrics_output": "prbs_metrics.csv", "prbs_config_output": "prbs_config.json",
+        "prbs_xlsx_output": "prbs.xlsx", "prbs_figure_prefix": "prbs_kar",
+    },
+    "bch": {
+        "reconcile_metrics_output": "bch_metrics.csv", "reconcile_blocks_output": "bch_blocks.csv",
+        "reconcile_config_output": "bch_config.json", "reconciled_xlsx_output": "bch.xlsx",
+        "reconcile_figure_prefix": "bch_reconciliation",
+    },
+    "privacy_amplification": {
+        "pa_metrics_output": "pa_metrics.csv", "pa_keys_output": "pa_keys.csv",
+        "pa_config_output": "pa_config.json", "pa_xlsx_output": "pa.xlsx", "pa_figure_prefix": "pa_comparison",
+    },
+    "nist": {"nist_metrics_output": "nist_metrics.csv", "nist_config_output": "nist_config.json"},
+    "kgr": {
+        "kgr_metrics_output": "kgr_metrics.csv", "kgr_config_output": "kgr_config.json",
+        "evaluation_xlsx_output": "evaluation.xlsx",
+    },
+}
+
+
+def _configure_cli_outputs(args: argparse.Namespace, requested: set[str]) -> None:
+    """Select per-stage defaults or route explicitly requested exports below outputs/."""
+    root = Path("outputs")
+    # -o and --figure-prefix describe the raw correlation or the filter comparison,
+    # depending on the computed pipeline, including implicit prerequisites.
+    base_stage = "correlation" if requested == {"correlation"} else "filter"
+    owners = {
+        option: stage
+        for stage, files in _STAGE_EXPORTS.items()
+        if stage == base_stage or stage not in ("correlation", "filter")
+        for option in files
+    }
+    owners["reconcile_keys_output"] = "privacy_amplification"
+    supplied = {name: Path(value) for name in owners if (value := getattr(args, name, None)) is not None}
+    if not supplied:
+        stem = Path(args.input).stem.replace(" ", "_")
+        for stage in requested:
+            for option, suffix in _STAGE_EXPORTS[stage].items():
+                setattr(args, option, root / stage / f"{stem}_{suffix}")
+        return
+
+    managed_root = root.resolve()
+    for name, path in supplied.items():
+        if path.parent.resolve() == managed_root:
+            setattr(args, name, path.parent / owners[name] / path.name)
+
+    # A shared filter figure prefix also requests plots for downstream stages.
+    # Preserve their historical filenames while putting each in its own folder.
+    if "figure_prefix" in supplied and base_stage == "filter":
+        base = Path(args.figure_prefix)
+        if base.parent.resolve() == managed_root / "filter":
+            stem = base.name.removesuffix("_filtered")
+            for stage, option, suffix in (
+                ("quantization", "quantize_figure_prefix", "quantization"),
+                ("prbs", "prbs_figure_prefix", "prbs_kar"),
+                ("bch", "reconcile_figure_prefix", "reconciliation"),
+                ("privacy_amplification", "pa_figure_prefix", "pa_comparison"),
+            ):
+                if option not in supplied:
+                    setattr(args, option, base.parent.parent / stage / f"{stem}_{suffix}")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     if hasattr(sys.stdout, "reconfigure"):
@@ -775,7 +854,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     parser = argparse.ArgumentParser(
-        description="Compute Pearson correlation for RSSI datasets with optional Modified Sage–Husa Adaptive Kalman Filter, Modified ADQ quantization, PRBS expansion, BCH reconciliation, and Privacy Amplification."
+        description="Compute Pearson correlation for RSSI datasets with optional Modified Sage–Husa Adaptive Kalman Filter, Modified ADQ quantization, PRBS expansion, BCH reconciliation, and Privacy Amplification.",
+        epilog="By default each requested stage exports to outputs/<stage>/. Explicit output options select individual files.",
     )
     parser.add_argument(
         "-i",
@@ -1044,7 +1124,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     nist_group.add_argument(
         "--nist",
         action="store_true",
-        help="Enable NIST SP 800-22 Rev. 1a statistical randomness evaluation (Frequency, Runs, Approximate Entropy).",
+        help="Evaluate seven per-key NIST outcomes: Monobit, Runs, Approximate Entropy, Block Frequency, Cumulative Sums (forward/reverse), and Longest Run of Ones.",
     )
     nist_group.add_argument(
         "--nist-alpha",
@@ -1101,6 +1181,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     prbs_active = args.prbs or recon_active
     quant_active = args.quantize or prbs_active
     filter_active = args.filter or quant_active
+    requested_stages = {
+        stage for stage, selected in (
+            ("filter", args.filter), ("quantization", args.quantize), ("prbs", args.prbs),
+            ("bch", args.reconcile), ("privacy_amplification", args.privacy_amplify),
+            ("nist", args.nist), ("kgr", args.kgr),
+        ) if selected
+    } or {"correlation"}
+    # Only an explicit shared prefix should request additional prerequisite plots.
+    inherit_stage_figures = args.figure_prefix is not None
+    _configure_cli_outputs(args, requested_stages)
+
 
     print("=" * 70)
     print("RSSI SECRET KEY GENERATION (SKG) - ANALYSIS PIPELINE")
@@ -1170,7 +1261,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"[STATUS] Privacy Amplification: {pa_desc}")
 
     nist_desc = (
-        f"ENABLED (NIST SP 800-22 Rev. 1a: Monobit, Runs, ApEn m={args.nist_m}, alpha={args.nist_alpha})"
+        f"ENABLED (7 outcomes per key, NIST SP 800-22 Rev. 1a, ApEn m={args.nist_m}, alpha={args.nist_alpha})"
         if nist_active
         else "DISABLED"
     )
@@ -1282,6 +1373,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             kgr_config_output=args.kgr_config_output,
             evaluation_xlsx_output=args.evaluation_xlsx_output,
             return_kgr_result=kgr_active,
+            inherit_stage_figures=inherit_stage_figures,
         )
         if kgr_active:
             results, fig_paths, quant_res, prbs_res, reconcile_res, pa_res, nist_res, kgr_res = ret_val  # type: ignore[misc]
@@ -1441,7 +1533,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("-" * 120)
 
     if nist_res is not None:
-        print("\nCalculated NIST SP 800-22 Randomness Test Results (PA.pdf Section 3.2.8.d & Eqs 3.65–3.73):")
+        print("\nNIST SP 800-22 Rev. 1a: chunk acceptance across seven per-key outcomes:")
         print("-" * 125)
         print(
             f"{'Path':<12} | {'Channel':<15} | {'Role':<32} | {'Accepted Chunks':<18} | {'Acceptance Rate':<16}"
