@@ -1400,7 +1400,7 @@ def plot_reconciliation_figure(
 
         fig.suptitle(
             f"BCH Information Reconciliation & KAR Comparison Across All 4 Paths\n"
-            f"[{code_summary_long} | Interleaving {interleave_val} | Codeword Helper Data H = A ⊕ C | Synthetic Software Validation]",
+            f"[{code_summary_long} | Interleaving {interleave_val} | Public Syndrome S = H A mod 2 | Synthetic Software Validation]",
             fontsize=13,
             fontweight="bold",
             y=0.965,
@@ -1510,11 +1510,9 @@ def plot_reconciliation_figure(
         notes_text = (
             "Methodological Notes & Scientific Constraints:\n"
             f"• BCH Parameters: {code_summary_long}.\n"
-            "• Failed-Block Fallback: Unchanged raw receiver bits retained upon decoder failure.\n"
-            "• Bob Recovery: 100% exact Alice–Bob recovery across all 4 paths.\n"
-            f"• Eve Ordinary Decoding: Achieves Exact=False across all 4 paths (decoder failure/miscorrection).\n"
-            f"• Linear Parity Constraints: Code imposes n-k={c4[0]-c4[1]} independent parity constraints per block (k={c4[1]}).\n"
-            "• Secrecy Notice: Decoder failure and small k do not establish cryptographic secrecy. PA remains paused."
+            "• Relative to the canonical input, all four paths share one public message from Alice.\n"
+            f"• Each BCH block contributes {c4[0]-c4[1]} syndrome bits. The last block is shortened.\n"
+            "• Exact recovery and KAR are offline comparisons on retained payload bits."
         )
         ax_f_notes.text(
             0.00,
@@ -1533,7 +1531,7 @@ def plot_reconciliation_figure(
 
         fig.suptitle(
             f"BCH({n_val}, {k_val}, {t_val}) Information Reconciliation & KAR Comparison\n"
-            f"[Interleaving {interleave_val} | Designed d={d_val} | Configured t={t_val} | Codeword Helper Data H = A ⊕ C | Synthetic Software Validation]",
+            f"[Interleaving {interleave_val} | Designed d={d_val} | Configured t={t_val} | Public Syndrome S = H A mod 2 | Synthetic Software Validation]",
             fontsize=13,
             fontweight="bold",
             y=0.965,
@@ -1670,14 +1668,9 @@ def plot_reconciliation_figure(
         notes_text = (
             "Methodological Notes & Scientific Constraints:\n"
             f"• Global BCH Parameters: n={n_val}, k={k_val}, designed distance d={d_val}, configured t={t_val}, Interleaving: {interleave_val}.\n"
-            "• Failed-Block Convention: Unchanged raw receiver bits are retained as fallback (never discarded or zeroed);\n"
-            "  when decoder failure occurs, unpadded bitstream recovery is incomplete (exact_recovery = False).\n"
-            "• Ordinary Eve Decoding vs Algebraic Attack: Standard Eve decoding fails (0% block recovery), but this\n"
-            "  DOES NOT establish secrecy. Without interleaving, known padding reveals the final PRBS block;\n"
-            "  the reported full-stream attack additionally uses per-sample PRBS parity constraints (joint GF(2) full rank 92/92),\n"
-            "  allowing an algebraic attacker to recover Alice's full bitstream with 100% accuracy without channel observation.\n"
-            "• Disclaimer: Dummy-data comparison; global configuration has reported public-information leakage.\n"
-            "  KAR does not establish secrecy."
+            "• One Alice syndrome transcript is used on all paths; each block publishes n-k parity bits.\n"
+            "• All payload bits are retained. KAR uses offline comparison with the reference.\n"
+            "• Synthetic data validate software behavior. Eve agreement does not measure key leakage.\n"
         )
 
         ax_d_notes.text(

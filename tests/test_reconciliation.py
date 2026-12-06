@@ -17,7 +17,6 @@ from pathlib import Path
 import numpy as np
 import openpyxl
 import pytest
-import galois
 
 from rssi_skg.cli import main, run_correlation_analysis
 from rssi_skg.filter import FilterConfig, filter_rssi_channels
@@ -54,8 +53,9 @@ def test_bch_code_cache_and_properties() -> None:
     """Verify supported BCH code parameters, caching, and invalid configurations."""
     bch_2bit = get_bch_code(*DEFAULT_BCH_CODE_2BIT)
     bch_4bit = get_bch_code(*DEFAULT_BCH_CODE_4BIT)
+    assert int(bch_2bit.generator_poly) == 0x195A08E5AACAFEB
     assert bch_2bit is bch_4bit
-    assert (bch_2bit.n, bch_2bit.k, bch_2bit.t, bch_2bit.d) == (2047, 166, 348, 697)
+    assert (bch_2bit.n, bch_2bit.k, bch_2bit.t, bch_2bit.d) == (127, 71, 8, 17)
 
     # Test small valid candidate
     bch15 = get_bch_code(15, 7, 2)
@@ -71,8 +71,8 @@ def test_bch_code_cache_and_properties() -> None:
     assert bch31.d == 31
 
     # Check cache identity
-    assert get_bch_code(2047, 166, 348) is bch_2bit
-    assert get_bch_code(2047, 166, 348) is bch_4bit
+    assert get_bch_code(127, 71, 8) is bch_2bit
+    assert get_bch_code(127, 71, 8) is bch_4bit
     assert get_bch_code(15, 7, 2) is bch15
 
     # Inconsistent configurations raise actionable ValueError
@@ -305,7 +305,7 @@ def test_receiver_isolation_and_no_source_leak() -> None:
 
 
 # ==============================================================================
-# 8. Full End-to-End Pipeline Evaluation on Dummy Dataset (Global BCH 1023, 46, 200)
+# 8. Full End-to-End Pipeline Evaluation on Dummy Dataset (BCH 127, 71, 8)
 # ==============================================================================
 
 
@@ -337,10 +337,10 @@ def test_reconcile_supported_paths(pipeline_results: tuple) -> None:
     metrics_by_key = {(m.path, m.pair): m for m in rec_result.metrics}
 
     expected = {
-        "quant_2bit": (1, 1, 982, 489, 616),
-        "quant_4bit": (1, 1, 1964, 1471, 1598),
-        "prbs_2bit": (2, 2, 3928, 2076, 2440),
-        "prbs_4bit": (2, 2, 3928, 2741, 3010),
+        "quant_2bit": (8, 8, 982, 492, 595),
+        "quant_4bit": (8, 8, 1964, 1474, 1577),
+        "prbs_2bit": (8, 8, 3928, 2076, 2322),
+        "prbs_4bit": (8, 8, 3928, 2740, 2947),
     }
     for path, (accepted, total, bits, ea_matches, eb_matches) in expected.items():
         bob = metrics_by_key[path, "Alice–Bob"]
@@ -375,17 +375,11 @@ def test_paths_use_identical_parameters() -> None:
     code_q4 = cfg.get_code_for_path("quant_4bit")
     code_p2 = cfg.get_code_for_path("prbs_2bit")
     code_p4 = cfg.get_code_for_path("prbs_4bit")
-    assert code_q2 == code_p2 == DEFAULT_BCH_CODE_2BIT == (2047, 166, 348)
-    assert code_q4 == code_p4 == DEFAULT_BCH_CODE_4BIT == (2047, 166, 348)
+    assert code_q2 == code_p2 == DEFAULT_BCH_CODE_2BIT == (127, 71, 8)
+    assert code_q4 == code_p4 == DEFAULT_BCH_CODE_4BIT == (127, 71, 8)
 
-    # Independent configuration per path family
-    custom_cfg = ReconciliationConfig(code_2bit=(31, 1, 15), code_4bit=(255, 9, 62))
-    assert custom_cfg.code_2bit == (31, 1, 15)
-    assert custom_cfg.code_4bit == (255, 9, 62)
-    assert custom_cfg.get_code_for_path("quant_2bit") == (31, 1, 15)
-    assert custom_cfg.get_code_for_path("prbs_2bit") == (31, 1, 15)
-    assert custom_cfg.get_code_for_path("quant_4bit") == (255, 9, 62)
-    assert custom_cfg.get_code_for_path("prbs_4bit") == (255, 9, 62)
+    with pytest.raises(ValueError, match="share the same"):
+        ReconciliationConfig(code_2bit=(31, 1, 15), code_4bit=(255, 9, 62))
 
 
 def test_second_small_valid_bch_configuration() -> None:
@@ -433,9 +427,9 @@ def test_reconciliation_exporters(tmp_path: Path, pipeline_results: tuple) -> No
         reader = list(reader_dict)
         assert len(reader) == 12
         for row in reader:
-            assert tuple(int(row[key]) for key in ("n", "k", "t", "designed_d")) == (2047, 166, 348, 697)
+            assert tuple(int(row[key]) for key in ("n", "k", "t", "designed_d")) == (127, 71, 8, 17)
             assert int(row["retained_length"]) > 0
-            assert row["interleaving"] == "OFF"
+            assert row["interleaving"] == "ON"
 
     # 2. Block details CSV
     csv_blocks_path = tmp_path / "blocks.csv"
@@ -451,15 +445,15 @@ def test_reconciliation_exporters(tmp_path: Path, pipeline_results: tuple) -> No
     assert json_config_path.exists()
     with open(json_config_path, mode="r", encoding="utf-8") as f:
         data = json.load(f)
-        assert data["algorithm"] == "Codeword-Based BCH Information Reconciliation"
+        assert data["algorithm"] == "BCH Syndrome Information Reconciliation"
         assert "quant_2bit" in data["parameters"]["paths"]
         assert "quant_4bit" in data["parameters"]["paths"]
         assert "prbs_2bit" in data["parameters"]["paths"]
         assert "prbs_4bit" in data["parameters"]["paths"]
-        assert data["parameters"]["paths"]["quant_2bit"]["n"] == 2047
-        assert data["parameters"]["paths"]["quant_2bit"]["designed_d"] == 697
-        assert data["parameters"]["paths"]["quant_4bit"]["n"] == 2047
-        assert data["parameters"]["paths"]["quant_4bit"]["designed_d"] == 697
+        assert data["parameters"]["paths"]["quant_2bit"]["n"] == 127
+        assert data["parameters"]["paths"]["quant_2bit"]["designed_d"] == 17
+        assert data["parameters"]["paths"]["quant_4bit"]["n"] == 127
+        assert data["parameters"]["paths"]["quant_4bit"]["designed_d"] == 17
 
     # 4. Excel Workbook (.xlsx)
     xlsx_path = tmp_path / "reconciliation.xlsx"
@@ -558,9 +552,9 @@ def test_global_bch_code_properties_and_config() -> None:
     cfg = ReconciliationConfig(seed=42)
     metadata = cfg.to_metadata_dict()["parameters"]["paths"]
     for path in metadata:
-        assert cfg.get_code_for_path(path) == (2047, 166, 348)
-        assert metadata[path]["designed_d"] == 697
-        assert metadata[path]["interleaving"] == "OFF"
+        assert cfg.get_code_for_path(path) == (127, 71, 8)
+        assert metadata[path]["designed_d"] == 17
+        assert metadata[path]["interleaving"] == "ON"
 
 
 def test_global_bch_reconciliation_exact_recovery_and_exports(tmp_path: Path) -> None:
@@ -600,23 +594,13 @@ def test_global_bch_reconciliation_exact_recovery_and_exports(tmp_path: Path) ->
         rows = list(reader)
         assert len(rows) == 12
         for r in rows:
-            assert tuple(int(r[key]) for key in ("n", "k", "t", "designed_d")) == (2047, 166, 348, 697)
+            assert tuple(int(r[key]) for key in ("n", "k", "t", "designed_d")) == (127, 71, 8, 17)
             assert int(r["retained_length"]) > 0
-            assert r["interleaving"] == "OFF"
+            assert r["interleaving"] == "ON"
 
 
 def test_eavesdropper_threat_model_helper_data_reuse_and_isolation(pipeline_results: tuple) -> None:
-    """Regression test proving:
-    1. Source-specific helper data:
-       - Alice generates helper data used for Alice–Bob (legitimate) and Alice–Eve1-Alice (passive observer).
-       - Bob generates independent helper data used for Bob–Eve1-Bob (passive observer).
-    2. Receiver isolation:
-       - Bob reconstructs against Alice's helper data and Alice's source bits.
-       - Eve1-Alice reconstructs against Alice's helper data and Alice's source bits.
-       - Eve1-Bob reconstructs against Bob's separate helper data and Bob's source bits.
-    3. Passive receiver isolation: Eve only accesses her own observation bits and the respective source helper data.
-    4. Evaluated pairs match established measurements: Alice–Bob, Alice–Eve1-Alice, Bob–Eve1-Bob.
-    """
+    """Both eavesdropper evaluations use the single Alice transcript."""
     _, quant_res, prbs_res = pipeline_results
     rec_cfg = ReconciliationConfig(seed=42)
     rec_res = reconcile_all_paths(quant_res, prbs_res, config=rec_cfg)
@@ -646,8 +630,8 @@ def test_eavesdropper_threat_model_helper_data_reuse_and_isolation(pipeline_resu
         assert res_ab.padding_count == res_ea.padding_count == res_eb.padding_count
         assert res_ab.num_blocks == res_ea.num_blocks == res_eb.num_blocks
 
-        assert (res_ab.n, res_ab.k, res_ab.t, res_ab.designed_d) == (2047, 166, 348, 697)
-        assert res_ab.padding_count == res_ab.num_blocks * res_ab.n - res_ab.original_length
+        assert (res_ab.n, res_ab.k, res_ab.t, res_ab.designed_d) == (127, 71, 8, 17)
+        assert res_ab.padding_count == res_ab.num_blocks * res_ab.n - rec_res.canonical_length
         for result in (res_ab, res_ea, res_eb):
             channel = result.receiver_name
             if path_name == "quant_2bit":
@@ -658,9 +642,9 @@ def test_eavesdropper_threat_model_helper_data_reuse_and_isolation(pipeline_resu
                 raw = prbs_res.channels[channel].bitstream_2bit
             else:
                 raw = prbs_res.channels[channel].bitstream_4bit
-            assert result.receiver_raw_unpadded == "".join(
-                raw[i * result.n:(i + 1) * result.n] for i in res_ab.retained_block_indices
-            )
+            assert result.receiver_raw_unpadded == raw
+            assert result.helper_data_bits == 448
+        assert res_eb.source_unpadded == res_ab.recovered_unpadded
 
         # Legitimate channel reaches 100% KAR; both Eve streams fail exact recovery
         assert res_ab.exact_recovery is True
@@ -668,115 +652,79 @@ def test_eavesdropper_threat_model_helper_data_reuse_and_isolation(pipeline_resu
         assert res_eb.exact_recovery is False
 
 
-def test_bounded_public_helper_candidate_check(pipeline_results: tuple) -> None:
-    """Verify bounded public-helper candidate check on BCH(255, 9, 63).
 
-    Confirms that:
-    1. Pre-enumerating all 512 codewords of BCH(255, 9, 63) is bounded and fast.
-    2. Candidate blocks A_cand = H XOR C can be filtered using strictly public constraints
-       (known trailing zero-padding and CODE_4BIT_MAP alphabet prefix '10').
-    3. Filtering reduces the 512 candidates to a single unique candidate matching Alice's block,
-       proving that decoder failure and small k (k=9) do not establish cryptographic secrecy.
-    """
-    _, quant_res, _ = pipeline_results
-    alice_q4 = quant_res.bitstreams_4bit["Alice"]
-    bch = get_bch_code(255, 9, 63)
+def test_transcript_matches_independent_binary_matrix(pipeline_results, monkeypatch):
+    import rssi_skg.reconciliation as recon
 
-    # 1. Enumerate all 512 codewords once
-    messages = np.array([[int(b) for b in f"{m:09b}"] for m in range(512)], dtype=np.uint8)
-    codewords = np.array(bch.encode(messages), dtype=np.uint8)
-    assert codewords.shape == (512, 255)
+    _, quant, prbs = pipeline_results
+    original = recon.generate_helper_data
+    calls = []
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(recon, "generate_helper_data", counted)
+    session = recon.reconcile_all_paths(quant, prbs)
+    assert len(calls) == 1
+    assert len(session.syndrome_blocks) == 8
+    assert session.canonical_length == 982
 
-    # 2. Generate Alice's helper data
-    rng = np.random.default_rng(42)
-    helper_blocks, orig_len, pad_count = generate_helper_data(alice_q4, 255, 9, 63, rng=rng)
-    assert orig_len == 1964
-    assert len(helper_blocks) == 8
-    assert pad_count == 76
+    # Build H independently by polynomial long division over GF(2).
+    g = 0x195A08E5AACAFEB
+    matrix = np.empty((56,127), dtype=np.uint8)
+    for j in range(127):
+        v = 1 << j
+        while v.bit_length() >= g.bit_length():
+            v ^= g << (v.bit_length() - g.bit_length())
+        matrix[:, j] = [(v >> i) & 1 for i in range(56)]
+    data = np.array(list(quant.bitstreams_2bit["Alice"]),dtype=np.uint8)
+    interleaved = np.concatenate([data[i::44] for i in range(44)])
+    for i, published in enumerate(session.syndrome_blocks):
+        chunk = interleaved[i*127:(i+1)*127]
+        expected = (matrix[:, :len(chunk)] @ chunk) % 2
+        assert published == "".join(map(str, expected))
+    assert len(session.syndrome_blocks[-1]) == 56
 
-    # 3. Verify linear constraint rank on generator matrix G
-    # Having known bits only constrains the message space if G[:, known_indices] has full row rank (rank 9).
-    # For Block 7, the 76 trailing zero-padding columns have rank 9 over GF(2):
-    pad_cols = np.arange(179, 255)
-    G_pad = bch.G[:, pad_cols]
-    assert np.linalg.matrix_rank(galois.GF(2)(G_pad)) == 9
 
-    # For Block 0, the fixed '10' prefixes on sample positions (128 bits) have rank 9 over GF(2):
-    fixed_pos_0 = []
-    for s in range(63):
-        fixed_pos_0.extend([s * 4, s * 4 + 1])
-    fixed_pos_0.extend([252, 253])
-    G_fixed_0 = bch.G[:, fixed_pos_0]
-    assert np.linalg.matrix_rank(galois.GF(2)(G_fixed_0)) == 9
+def test_short_transcript_and_receiver_failure_reporting(monkeypatch):
+    import rssi_skg.reconciliation as recon
 
-    # 4. Check final block (Block 7) with 76 known zero padding bits
-    H_final = helper_blocks[7]
-    true_A_final = np.fromiter(alice_q4[7 * 255 : 1964] + "0" * 76, dtype=np.uint8)
-    candidates_final = H_final ^ codewords
-
-    # Filter by 76 trailing zero padding bits (public knowledge only)
-    pad_match = np.all(candidates_final[:, 179:255] == 0, axis=1)
-    survivors_final = np.where(pad_match)[0]
-
-    # Full row rank ensures 40 linear constraints on 9-bit message space leave exactly 1 candidate
-    assert len(survivors_final) == 1
-    # Ground truth is used strictly AFTER selection to verify accuracy
-    assert np.array_equal(candidates_final[survivors_final[0]], true_A_final)
-
-    # 5. Check Block 0 with 63 full 4-bit samples using full public CODE_4BIT_MAP
-    H_0 = helper_blocks[0]
-    true_A_0 = np.fromiter(alice_q4[:255], dtype=np.uint8)
-    candidates_0 = np.array(H_0, dtype=np.uint8) ^ codewords
-
-    # Public 4-bit quantizer alphabet per PA.pdf Eq (3.23) and CODE_4BIT_MAP
-    valid_symbols = {tuple(int(b) for b in s) for s in CODE_4BIT_MAP.values()}
-    assert len(valid_symbols) == 3
-    valid_survivors_0 = []
-    for idx in range(512):
-        cand = candidates_0[idx]
-        cand_valid = True
-        for s in range(63):
-            sample_tuple = tuple(cand[s * 4 : (s + 1) * 4])
-            if sample_tuple not in valid_symbols:
-                cand_valid = False
-                break
-        if cand_valid:
-            valid_survivors_0.append(idx)
-
-    assert len(valid_survivors_0) == 1
-    assert np.array_equal(candidates_0[valid_survivors_0[0]], true_A_0)
-
-    # 6. Verify prbs_4bit Block 15 (152 trailing padding bits)
-    _, _, prbs_res = pipeline_results
-    alice_p4 = prbs_res.channels["Alice"].bitstream_4bit
-    h_p4, orig_len_p4, pad_p4 = generate_helper_data(alice_p4, 255, 9, 63, rng=rng)
-    assert orig_len_p4 == 3928
-    assert len(h_p4) == 16
-    assert pad_p4 == 152
-
-    H_p15 = h_p4[15]
-    true_Ap15 = np.fromiter(alice_p4[15 * 255 : 3928] + "0" * 152, dtype=np.uint8)
-    cands_p15 = H_p15 ^ codewords
-    pad_match_p15 = np.all(cands_p15[:, 103:255] == 0, axis=1)
-    survivors_p15 = np.where(pad_match_p15)[0]
-    assert len(survivors_p15) == 1
-    assert np.array_equal(cands_p15[survivors_p15[0]], true_Ap15)
-
-def test_selection_uses_decoder_flags_even_on_miscorrection(monkeypatch):
-    from rssi_skg import reconciliation as recon
-
-    flags = [1, -1]
+    helpers, length, pad = generate_helper_data("000111", 127, 71, 8)
+    assert length == 6 and pad == 121 and len(helpers[0]) == 56
+    # The illegal word 10 has no RSSI level. Its replacement comes only
+    # from the local receiver. Keep the whole payload and mark the failure.
     monkeypatch.setattr(recon, "reconstruct_receiver_bitstream",
-                        lambda **kwargs: (np.array([1, 0, 0, 0, 0]), flags))
-    kwargs = dict(source_bits="00000", receiver_bits="00000", helper_blocks=[None, None],
-                  n=3, k=1, t=1, path_name="quant_2bit", pair_name="Alice–Bob",
-                  source_name="Alice", receiver_name="Bob", is_legitimate=True, padding_count=1)
-    result = recon.evaluate_reconciliation_pair(**kwargs)
-    assert result.retained_block_indices == (0,)
-    assert result.miscorrected_blocks == 1
+                        lambda *a, **kw: (np.array([1,0,0,1,1,1]), [2]))
+    result = recon.evaluate_reconciliation_pair(
+        "000111", "010111", helpers, 127,71,8,"quant_2bit","Alice–Bob",
+        "Alice","Bob",True,pad)
+    assert result.detected_failures == 1 and result.retained_length == 6
+    assert result.recovered_unpadded == "010111"
     assert not result.exact_recovery
-    assert result.post_kar == pytest.approx(200 / 3)
-    flags[:] = [-1, -1]
-    empty = recon.evaluate_reconciliation_pair(**kwargs)
-    assert empty.retained_length == 0 and not empty.exact_recovery
-    assert np.isnan(empty.post_kar)
+
+def test_generator_has_all_sixteen_consecutive_roots():
+    from rssi_skg.reconciliation import check_columns
+
+    powers = [1]
+    for _ in range(126):
+        shifted = powers[-1] << 1
+        powers.append(shifted ^ 0x89 if shifted & 128 else shifted)
+    assert len(set(powers)) == 127
+    generator = (1 << 56) | check_columns(127, 71, 8)[56]
+    for exponent in range(1, 17):
+        value = 0
+        for j in range(57):
+            if generator & (1 << j):
+                value ^= powers[(j * exponent) % 127]
+        assert value == 0
+
+
+def test_short_constant_observations_and_one_bit_prbs():
+    channels = {name: [-60.0]*3 for name in ("Alice", "Bob", "Eve1-Alice", "Eve1-Bob")}
+    quant = quantize_channels(channels, QuantizationConfig())
+    prbs = expand_channels_prbs(quant, PRBSConfig(output_length_2bit=1, output_length_4bit=1))
+    result = reconcile_all_paths(quant, prbs)
+    assert result.canonical_length == 6
+    assert len(result.syndrome_blocks) == 1
+    for path in result.path_results.values():
+        assert path["Alice–Bob"].exact_recovery
+        assert path["Bob–Eve1-Bob"].exact_recovery

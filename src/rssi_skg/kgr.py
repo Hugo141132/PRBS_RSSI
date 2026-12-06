@@ -34,14 +34,7 @@ Methodological Implementation Rules:
            * End Boundary: Immediately after completing bit-level SHA-256 hash compression.
        - Never inferred from sample count or invented channel-probing duration.
 
-    4. Cold-Start & BCH Cache Warm-up Policy:
-       To eliminate timing-order bias between paths (where whichever path runs first incurs
-       a multi-second Numba JIT compilation and Galois field table construction penalty in
-       galois.BCH.decode), a standardized pre-warm step is executed before timing:
-           bch = get_bch_code(*DEFAULT_BCH_CODE)
-           dummy_c = bch.encode(np.zeros(bch.k, dtype=int))
-           bch.decode(dummy_c)
-       Both paths then execute under identical, warm-cache conditions.
+    4. BCH parity-column cache is populated before timing when requested.
 
     5. Controlled Clock for Deterministic Testing:
        The pipeline functions accept an optional `timer` callable (defaulting to time.perf_counter),
@@ -98,19 +91,19 @@ from rssi_skg.reconciliation import (
     ReconciliationConfig,
     evaluate_reconciliation_pair,
     generate_helper_data,
-    get_bch_code,
+    check_columns, path_words, path_levels, canonical,
 )
 
 # Downstream Evaluation Status:
 # Fully integrated across all 4 paths (quant_2bit, quant_4bit, prbs_2bit, prbs_4bit)
-# with dynamic variable-length chunking and dual BCH cache pre-warming.
+# with dynamic variable-length chunking and BCH parity-column cache pre-warming.
 KGR_PATHS: tuple[str, ...] = ("quant_2bit", "quant_4bit", "prbs_2bit", "prbs_4bit")
 KGR_DOWNSTREAM_STATUS: str = "COMPLETED"
 
 RESEARCH_DISCLAIMER_KGR: str = (
     "Dummy-data software validation only. KGR measures pure software processing throughput "
     "(bits per elapsed second) from scalar MSHKF filtering through SHA-256 privacy amplification "
-    "on synthetic indoor dummy data with a pre-warmed BCH JIT cache. It does NOT represent "
+    "on synthetic indoor dummy data with a pre-warmed BCH parity-column cache. It does NOT represent "
     "empirical physical channel probing rate, hardware over-the-air throughput, or cryptographic secrecy."
 )
 
@@ -127,14 +120,7 @@ def warm_up_bch_cache(
         DEFAULT_BCH_CODE_4BIT,
     ),
 ) -> None:
-    """Pre-warm BCH code construction and Numba JIT decode/encode kernels.
-
-    Galois compiles JIT routines on the very first encode/decode call (taking 2–5 seconds).
-    Pre-warming both 2-bit and 4-bit codes ensures no path suffers an asymmetric timing bias.
-
-    Args:
-        codes: Sequence of (n, k, t) code tuples or a single (n, k, t) tuple.
-    """
+    """Warm the syndrome parity-column cache used by the timed decoder."""
     if isinstance(codes, tuple) and len(codes) == 3 and isinstance(codes[0], int):
         target_codes = [codes]
     else:
@@ -142,10 +128,7 @@ def warm_up_bch_cache(
 
     for code in target_codes:
         n, k, t = code
-        bch = get_bch_code(n, k, t)
-        dummy_msg = np.zeros(k, dtype=int)
-        dummy_codeword = bch.encode(dummy_msg)
-        bch.decode(dummy_codeword)
+        check_columns(n, k, t)
 
 
 @dataclass(frozen=True)
@@ -271,7 +254,6 @@ def execute_timed_path_pipeline(
     n, k, t = r_cfg.get_code_for_path(path_name)
     d_val = 2 * t + 1
 
-    rng = np.random.default_rng(r_cfg.random_seed)
 
     # --------------------------------------------------------------------------
     # TIMER START: Immediately before legitimate Alice & Bob MSHKF filtering
@@ -311,9 +293,11 @@ def execute_timed_path_pipeline(
     else:
         raise ValueError(f"Unknown path: {path_name}")
 
-    # 4. BCH Codeword Helper Data Reconciliation (Alice -> Bob legitimate path)
-    alice_helpers, alice_orig, alice_pad = generate_helper_data(
-        source_bits=legit_bitstreams["Alice"], n=n, k=k, t=t, rng=rng
+    # 4. One public Alice syndrome transcript for this timing trial.
+    words = path_words(path_name, p_cfg)
+    alice_levels = path_levels(legit_bitstreams["Alice"], words, q_legit.levels["Alice"])
+    alice_helpers, _, alice_pad = generate_helper_data(
+        source_bits=canonical(alice_levels), n=n, k=k, t=t
     )
 
     res_ab = evaluate_reconciliation_pair(
@@ -330,7 +314,7 @@ def execute_timed_path_pipeline(
         is_legitimate=True,
         padding_count=alice_pad,
         designed_d=d_val,
-        interleaving=r_cfg.interleaving,
+        interleaving=r_cfg.interleaving, words=words, quant=q_legit, source_levels=alice_levels,
     )
 
     # 5. Bit-level SHA-256 Privacy Amplification (Legitimate Alice & Bob only, variable-length chunks)
@@ -449,20 +433,20 @@ def execute_timed_path_pipeline(
             pair_name="Alice–Eve1-Alice",
             source_name="Alice",
             receiver_name="Eve1-Alice",
+            source_levels=alice_levels,
             is_legitimate=False,
             retained_block_indices=res_ab.retained_block_indices,
             padding_count=alice_pad,
             designed_d=d_val,
-            interleaving=r_cfg.interleaving,
+            interleaving=r_cfg.interleaving, words=words, quant=q_eve,
         )
 
-        bob_helpers, _, bob_pad = generate_helper_data(
-            source_bits=legit_bitstreams["Bob"], n=n, k=k, t=t, rng=rng
-        )
         res_eb = evaluate_reconciliation_pair(
-            source_bits=legit_bitstreams["Bob"],
+            source_bits=res_ab.recovered_unpadded,
+            source_levels=res_ab.recovered_levels,
+            pre_source_bits=legit_bitstreams["Bob"],
             receiver_bits=eve_bitstreams["Eve1-Bob"],
-            helper_blocks=bob_helpers,
+            helper_blocks=alice_helpers,
             n=n,
             k=k,
             t=t,
@@ -472,9 +456,9 @@ def execute_timed_path_pipeline(
             receiver_name="Eve1-Bob",
             is_legitimate=False,
             retained_block_indices=res_ab.retained_block_indices,
-            padding_count=bob_pad,
+            padding_count=alice_pad,
             designed_d=d_val,
-            interleaving=r_cfg.interleaving,
+            interleaving=r_cfg.interleaving, words=words, quant=q_eve,
         )
 
         ea_segments = segment_bitstream(res_ea.recovered_unpadded, segment_size=seg_size)
@@ -631,7 +615,7 @@ def measure_multipath_kgr(
     """
     cfg = config if config is not None else KGRConfig()
 
-    # Pre-warm BCH cache to eliminate JIT compilation timing-order bias
+    # Build parity columns before timing.
     if cfg.pre_warm_bch:
         active_recon = recon_config if recon_config is not None else ReconciliationConfig()
         codes = {active_recon.get_code_for_path(path) for path in cfg.paths}

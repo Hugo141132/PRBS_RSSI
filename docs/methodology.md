@@ -72,3 +72,20 @@ Di mana:
      - `Alice–Eve1-Alice`: Level Agreement = 29,3279%, 2-bit Gray KAR = 49,7963%, 4-bit KAR = 74,8982%.
      - `Bob–Eve1-Bob`: Level Agreement = 43,7882%, 2-bit Gray KAR = 62,7291%, 4-bit KAR = 81,3646%.
      - Efek encoding 4-bit: Prefiks '10' yang sama di ketiga simbol menjamin kecocokan struktural minimum 50% (KAR_4bit = 50% + KAR_2bit / 2) tanpa memandang korelasi level; pelaporan level agreement tetap penting untuk transparansi.
+
+
+## Rekonsiliasi BCH dengan syndrome publik
+
+Konfigurasi bersama ialah BCH(127,71,8) biner *primitive narrow-sense*, dengan jarak desain 17 dan *interleaver* persegi panjang 44 kolom. Rekonsiliasi satu tahap menerima keluaran jalur kuantisasi atau keluaran setelah ekspansi PRBS. Setiap kata pada jalur dipetakan kembali ke level lokal 0, 1, atau 2, lalu diwakili oleh pasangan 00, 01, atau 11. Untuk konfigurasi standar pemetaan itu dapat dibalik. Kedua bit per sampel disusun menurut waktu.
+
+Alice menulis deret tersebut per baris pada 44 kolom, membacanya per kolom, melewati sel kosong, dan membentuk blok hingga 127 bit. Untuk setiap blok, Alice mengirim **satu syndrome 56 bit**.
+
+$$ S_i = H A_i \pmod 2. $$
+
+$A_i$ adalah vektor kolom. Kolom $j$ dari $H$ berisi koefisien $x^j \bmod g(x)$, mulai dari derajat terendah (indeks nol). Polinomial generator direpresentasikan oleh bilangan heksadesimal `0x195A08E5AACAFEB`. Blok terakhir memakai kolom pertama yang sesuai dengan panjang aktualnya. Pada keempat jalur, level sumber yang sama menghasilkan satu transkrip publik dari Alice per sesi.
+
+Bob menghitung reliabilitas bit dari RSSI lokal dan ambang kuantisasinya, menerapkan model tiga keadaan dan menjalankan *ordered-statistics decoding* orde 2 pada koset yang ditentukan oleh $S_i$. Setelah pembalikan permutasi, level dikodekan kembali ke format jalur masing-masing. Jika muncul pasangan 10 yang tidak valid, penerima memakai level observasinya pada sampel tersebut dan menandai blok terkait. Seluruh bit tetap masuk ke penyebut KAR. Penghitungan kecocokan bit memakai data referensi secara *offline*. Kedua observasi Eve diproses dengan transkrip Alice yang sama. Untuk pasangan Bob–Eve1-Bob, KAR awal menggunakan Bob sebelum koreksi dan KAR akhir menggunakan keluaran Bob sesudah rekonsiliasi.
+
+Pada `Data 1.xlsx`, 491 sampel menghasilkan 982 bit kanonis, tujuh blok penuh dan satu blok 93 bit. Panjang pesan publik adalah $8(127-71)=448$ bit, yaitu **45,62%** dari 982 bit. Ini batas atas pengungkapan tambahan akibat syndrome sebelum *privacy amplification*. Probabilitas Eve menebak kunci akhir memerlukan model informasi samping Eve. Pemilihan parameter dan verifikasi dilakukan pada rekaman sintetis yang sama.
+
+Rujukan untuk konstruksi syndrome adalah Dodis, Ostrovsky, Reyzin dan Smith (2008), §5, Konstruksi 3. Dasar dekoder OSD adalah Fossorier dan Lin (1995). [SIAM Journal on Computing](https://doi.org/10.1137/060651380) · [IEEE Transactions on Information Theory](https://doi.org/10.1109/18.412683).

@@ -128,7 +128,7 @@ class ObsoleteReconciliationFlagAction(argparse.Action):
             )
         parser.error(
             f"'{flag}' is obsolete. Configured BCH codes are used automatically "
-            f"(2-bit: BCH{DEFAULT_BCH_CODE_2BIT}, 4-bit: BCH{DEFAULT_BCH_CODE_4BIT}, interleaving OFF). "
+            f"(2-bit: BCH{DEFAULT_BCH_CODE_2BIT}, 4-bit: BCH{DEFAULT_BCH_CODE_4BIT}, interleaving ON, 44 columns). "
             "Please use '--reconcile' without mode or shared flags."
         )
 
@@ -296,7 +296,7 @@ def run_correlation_analysis(
         prbs_xlsx_output: Optional path to export companion PRBS Excel workbook (.xlsx).
         prbs_figure_prefix: Optional file prefix to export PRBS KAR comparison figures.
         return_prbs_result: If True, return (results, figure_paths, quant_result, prbs_result). Default False.
-        enable_reconcile: If True, execute BCH information reconciliation and SHA-256 key extraction.
+        enable_reconcile: If True, run BCH syndrome reconciliation on all four paths.
         reconcile_config: Optional ReconciliationConfig instance (uses calibrated defaults if None).
         reconcile_metrics_output: Optional path to export reconciliation metrics CSV.
         reconcile_blocks_output: Optional path to export per-block reconciliation details CSV.
@@ -1044,17 +1044,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     # Reconciliation Options
-    reconcile_group = parser.add_argument_group("BCH Information Reconciliation (PA.pdf Section 3.2.5)")
+    reconcile_group = parser.add_argument_group("BCH syndrome reconciliation")
     reconcile_group.add_argument(
         "--reconcile",
         action="store_true",
-        help="Enable BCH Information Reconciliation (PA.pdf Section 3.2.5).",
+        help="Enable BCH syndrome reconciliation with a 44-column interleaver.",
     )
     reconcile_group.add_argument(
         "--reconcile-seed",
         type=int,
         default=42,
-        help="Random seed for Alice's independent k-bit random message generation (default: 42).",
+        help="Compatibility argument; deterministic syndrome generation ignores the seed.",
     )
     reconcile_group.add_argument(
         "--reconcile-metrics-output",
@@ -1263,7 +1263,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if recon_active:
         n2, k2, t2 = DEFAULT_BCH_CODE_2BIT
         n4, k4, t4 = DEFAULT_BCH_CODE_4BIT
-        recon_desc = f"ENABLED (2-bit: BCH({n2},{k2},{t2}), 4-bit: BCH({n4},{k4},{t4}), Interleaving OFF)"
+        recon_desc = f"ENABLED (2-bit: BCH({n2},{k2},{t2}), 4-bit: BCH({n4},{k4},{t4}), Interleaving ON, 44 columns)"
         if kgr_active and not args.reconcile:
             recon_desc += " [prerequisite for KGR]"
         elif nist_active and not args.reconcile:
@@ -1508,7 +1508,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("-" * 95)
 
     if reconcile_res is not None:
-        print("\nCalculated BCH Reconciliation (PA.pdf Section 3.2.5):")
+        print("\nCalculated BCH syndrome reconciliation:")
+        public_bits = sum(map(len, reconcile_res.syndrome_blocks))
+        print(f"[BCH] Alice public syndrome: {public_bits} bits / "
+              f"{reconcile_res.canonical_length} canonical input bits "
+              f"({100*public_bits/reconcile_res.canonical_length:.2f}% upper bound)")
         print("-" * 128)
         print(
             f"{'Path':<12} | {'Pair':<20} | {'BCH (n,k,t,d)':<22} | {'Interleave':<10} | {'Pre-KAR':<10} | {'Post-KAR':<10} | {'Exact Recovery':<16} | {'Blocks (S/F/M)':<16}"

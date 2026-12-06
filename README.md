@@ -36,7 +36,8 @@ PRBS_RSSI/
 │       ├── prbs.py
 │       ├── privacy_amplification.py
 │       ├── quantization.py
-│       └── reconciliation.py
+│       ├── reconciliation.py
+│       └── syndrome.py
 ├── tests/                            # Unit tests and software validation
 │   ├── __init__.py
 │   ├── test_correlation.py
@@ -63,7 +64,7 @@ PRBS_RSSI/
   - `correlation.py`: Zero-lag Pearson correlation coefficient computation (`PA.pdf` Equation 3.62).
   - `quantization.py`: Modified Adaptive Dual-Threshold Quantization (MADQ) engine, dual Gray 2-bit and 4-bit bitstream generation, and KAR calculation (`PA.pdf` Section 3.2.3 and Eq 3.64).
   - `prbs.py`: Galois XOR-LFSR bit expansion engine, per-sample seed initialization, zero-seed lockup handling, and multi-channel KAR evaluation (`PA.pdf` Section 3.2.4 as background).
-  - `reconciliation.py`: Codeword-based helper data BCH information reconciliation, zero-padding lifecycle, multi-pair evaluator, and companion XLSX exporter (`PA.pdf` Section 3.2.5).
+  - `reconciliation.py`: Rekonsiliasi syndrome BCH, evaluasi empat jalur, dan ekspor hasil. Operasi matriks paritas dan OSD tersedia di `syndrome.py`.
   - `privacy_amplification.py`: Bit-level SHA-256 Privacy Amplification engine, FIPS PUB 180-4 padding, 256-bit secret key extraction, and multi-channel KAR evaluation (`PA.pdf` Section 3.2.6, Equations 3.37–3.53).
   - `nist.py`: NIST SP 800-22 Rev. 1a, six tests and seven per-key outcomes (Monobit, Runs, Approximate Entropy, Block Frequency, Cumulative Sums forward/reverse, Longest Run of Ones).
   - `kgr.py`: Key Generation Rate (KGR) measurement, high-resolution monotonic timer, BCH cache warm-up, and multi-sheet evaluation Excel workbook (`PA.pdf` Section 3.2.8.b, Equation 3.63).
@@ -431,58 +432,49 @@ In `PA.pdf` Section 3.2.4, an LFSR is assumed to operate from a non-zero initial
 
 ---
 
-## BCH Information Reconciliation Stage (PA.pdf Section 3.2.5)
+## Rekonsiliasi BCH dengan syndrome publik
 
-Governed by `PA.pdf` **Section 3.2.5, Equations (3.27)–(3.36), pages 29–30**:
+Konfigurasi bersama ialah BCH(127,71,8) biner *primitive narrow-sense*, dengan jarak desain 17 dan *interleaver* persegi panjang 44 kolom. Rekonsiliasi satu tahap menerima keluaran jalur kuantisasi atau keluaran setelah ekspansi PRBS. Setiap kata pada jalur dipetakan kembali ke level lokal 0, 1, atau 2, lalu diwakili oleh pasangan 00, 01, atau 11. Untuk konfigurasi standar pemetaan itu dapat dibalik. Kedua bit per sampel disusun menurut waktu.
 
-### 1. Codeword-Based Helper Data Mechanism (Equations 3.32–3.36)
-Unlike syndrome-only reconciliation, codeword-based reconciliation operates by embedding an independent random codeword into public helper data:
-1. **Source $A$ (Alice)** partitions unpadded source stream $A$ into blocks of length $n$ (zero-padding final block if length is not a multiple of $n$).
-2. For each block, Alice generates an independent random message $u \in \{0, 1\}^k$ and encodes it into a valid BCH codeword $C = \text{BCH.encode}(u)$ of length $n$.
-3. Alice calculates and publishes helper data $H = A \oplus C$ (`PA.pdf` Eq 3.32).
-4. **Receiver $B$ (Bob)** computes $C' = H \oplus B = (A \oplus C) \oplus B = C \oplus (A \oplus B)$ (`PA.pdf` Eq 3.33). Because $A \oplus B$ represents channel bit errors, $C'$ is codeword $C$ corrupted by channel errors.
-5. Bob decodes $C'$ using the BCH decoder (`galois.BCH.decode`) to obtain candidate codeword $\hat{C}$ and corrected error count $e$.
-6. Bob reconstructs Alice's bitstream via $\hat{A} = H \oplus \hat{C}$ (`PA.pdf` Eq 3.36).
-7. Receiver decoding strictly accesses only Bob's own bits $B$, public helper data $H$, and public code parameters $(n, k, t)$. No source bits or random messages $u$ are ever exposed to the receiver.
-8. Zero-padding bits are stripped post-reconstruction; payload metrics exclude padding and use Bob’s retained blocks.
+Alice menulis deret tersebut per baris pada 44 kolom, membacanya per kolom, melewati sel kosong, dan membentuk blok hingga 127 bit. Untuk setiap blok, Alice mengirim **satu syndrome 56 bit**.
 
-### Shared BCH configuration and retained-block results
+$$ S_i = H A_i \pmod 2. $$
 
-The standard reconciliation command is:
+$A_i$ adalah vektor kolom. Kolom $j$ dari $H$ berisi koefisien $x^j \bmod g(x)$, mulai dari derajat terendah (indeks nol). Polinomial generator direpresentasikan oleh bilangan heksadesimal `0x195A08E5AACAFEB`. Blok terakhir memakai kolom pertama yang sesuai dengan panjang aktualnya. Pada keempat jalur, level sumber yang sama menghasilkan satu transkrip publik dari Alice per sesi.
 
-```bash
+Bob menghitung reliabilitas bit dari RSSI lokal dan ambang kuantisasinya, menerapkan model tiga keadaan dan menjalankan *ordered-statistics decoding* orde 2 pada koset yang ditentukan oleh $S_i$. Setelah pembalikan permutasi, level dikodekan kembali ke format jalur masing-masing. Jika muncul pasangan 10 yang tidak valid, penerima memakai level observasinya pada sampel tersebut dan menandai blok terkait. Seluruh bit tetap masuk ke penyebut KAR. Penghitungan kecocokan bit memakai data referensi secara *offline*. Kedua observasi Eve diproses dengan transkrip Alice yang sama. Untuk pasangan Bob–Eve1-Bob, KAR awal menggunakan Bob sebelum koreksi dan KAR akhir menggunakan keluaran Bob sesudah rekonsiliasi.
+
+Pada `Data 1.xlsx`, 491 sampel menghasilkan 982 bit kanonis, tujuh blok penuh dan satu blok 93 bit. Panjang pesan publik adalah $8(127-71)=448$ bit, yaitu **45,62%** dari 982 bit. Ini batas atas pengungkapan tambahan akibat syndrome sebelum *privacy amplification*. Probabilitas Eve menebak kunci akhir memerlukan model informasi samping Eve. Pemilihan parameter dan verifikasi dilakukan pada rekaman sintetis yang sama.
+
+Rujukan untuk konstruksi syndrome adalah Dodis, Ostrovsky, Reyzin dan Smith (2008), §5, Konstruksi 3. Dasar dekoder OSD adalah Fossorier dan Lin (1995). [SIAM Journal on Computing](https://doi.org/10.1137/060651380) · [IEEE Transactions on Information Theory](https://doi.org/10.1109/18.412683).
+
+### Memasang pembaruan pada proyek asli
+
+Ekstrak ZIP pembaruan di direktori induk folder `PRBS_RSSI` dan gabungkan file dengan jalur relatif yang sama. Jalankan perintah berikut dari dalam `PRBS_RSSI`, menggunakan lingkungan Python proyek.
+
+```shell
+python -m pip install -e ".[dev]"
 python -m rssi_skg -i "data/raw/dummy/Data 1.xlsx" --reconcile
 ```
 
-All four paths use BCH(2047, 166, 348), designed distance 697, interleaving off. Bob retains blocks with a nonnegative decoder correction count. Both Eve comparisons use exactly those indices, including a receiver's fallback bits when its own decoding fails. Pre/post KAR and exact recovery use retained payload bits after padding removal. A detected failure at Bob discards the block for all pairs. A silent miscorrection remains in the evaluation. With no retained bits, KAR is undefined and exact recovery is false. Block outcomes and helper overhead still cover all attempted blocks.
+Perintah tersebut menghitung ulang hasil dari workbook. Baca `public_transcript` di `outputs/bch/Data_1_bch_config.json` untuk delapan syndrome beserta total sesi. Dalam CSV, `helper_overhead_ratio` memakai panjang keluaran jalur sebagai penyebut, sedangkan `session_syndrome_bound_percent` memakai panjang masukan kanonis. Untuk memperbarui juga hasil tahap berikutnya gunakan `--reconcile --pa --nist --kgr`.
 
-| Path | Retained / attempted blocks | Retained / original bits | Alice–Bob KAR | Alice–Eve1-Alice KAR | Bob–Eve1-Bob KAR |
-|---|---:|---:|---:|---:|---:|
-| quant_2bit | 1/1 | 982/982 | 100% | 49.80% | 62.73% |
-| quant_4bit | 1/1 | 1964/1964 | 100% | 74.90% | 81.36% |
-| prbs_2bit | 2/2 | 3928/3928 | 100% | 52.85% | 62.12% |
-| prbs_4bit | 2/2 | 3928/3928 | 100% | 69.78% | 76.63% |
+### Hasil rekonsiliasi pada Data 1
 
-#### BCH results by path and pair
-
-| Path | Pair | Pre-BCH KAR | Post-BCH KAR | Δ (pp) | Blocks (success / detected failure / miscorrection) | Block success | Exact retained payload |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| quant_2bit | Alice–Bob | 87.88% | 100.00% | +12.12 | 1 / 0 / 0 | 100.00% | True |
-| quant_2bit | Alice–Eve1-Alice | 49.80% | 49.80% | +0.00 | 0 / 1 / 0 | 0.00% | False |
-| quant_2bit | Bob–Eve1-Bob | 62.73% | 62.73% | +0.00 | 0 / 1 / 0 | 0.00% | False |
-| quant_4bit | Alice–Bob | 93.94% | 100.00% | +6.06 | 1 / 0 / 0 | 100.00% | True |
-| quant_4bit | Alice–Eve1-Alice | 74.90% | 74.90% | +0.00 | 0 / 1 / 0 | 0.00% | False |
-| quant_4bit | Bob–Eve1-Bob | 81.36% | 81.36% | +0.00 | 0 / 1 / 0 | 0.00% | False |
-| prbs_2bit | Alice–Bob | 83.43% | 100.00% | +16.57 | 2 / 0 / 0 | 100.00% | True |
-| prbs_2bit | Alice–Eve1-Alice | 52.85% | 52.85% | +0.00 | 0 / 2 / 0 | 0.00% | False |
-| prbs_2bit | Bob–Eve1-Bob | 62.12% | 62.12% | +0.00 | 0 / 2 / 0 | 0.00% | False |
-| prbs_4bit | Alice–Bob | 91.01% | 100.00% | +8.99 | 2 / 0 / 0 | 100.00% | True |
-| prbs_4bit | Alice–Eve1-Alice | 69.78% | 69.78% | +0.00 | 0 / 2 / 0 | 0.00% | False |
-| prbs_4bit | Bob–Eve1-Bob | 76.63% | 76.63% | +0.00 | 0 / 2 / 0 | 0.00% | False |
-
-These results are for `data/raw/dummy/Data 1.xlsx`. The ordinary decoder metrics do not establish secrecy. The historical public-helper findings in the handoff concern earlier parameter sets.
-
-Privacy amplification hashes each retained segment at its actual length, using a maximum of 131 bits. The `Data 1.xlsx` workbook yields 8, 15, 30 and 30 digests on the four paths, with final segments of 65, 130, 129 and 129 bits respectively. Both Eve streams have zero exact matches on this workbook.
+| Jalur | Pasangan | KAR sebelum | KAR sesudah | Blok tepat / gagal terdeteksi / salah dekode | Semua bit identik |
+| --- | --- | --- | --- | --- | --- |
+| quant_2bit | Alice–Bob | 87.88% | 100.00% | 8 / 0 / 0 | True |
+| quant_2bit | Alice–Eve1-Alice | 49.80% | 50.10% | 0 / 4 / 4 | False |
+| quant_2bit | Bob–Eve1-Bob | 62.73% | 60.59% | 0 / 6 / 2 | False |
+| quant_4bit | Alice–Bob | 93.94% | 100.00% | 8 / 0 / 0 | True |
+| quant_4bit | Alice–Eve1-Alice | 74.90% | 75.05% | 0 / 4 / 4 | False |
+| quant_4bit | Bob–Eve1-Bob | 81.36% | 80.30% | 0 / 6 / 2 | False |
+| prbs_2bit | Alice–Bob | 83.43% | 100.00% | 8 / 0 / 0 | True |
+| prbs_2bit | Alice–Eve1-Alice | 52.85% | 52.85% | 0 / 4 / 4 | False |
+| prbs_2bit | Bob–Eve1-Bob | 62.12% | 59.11% | 0 / 6 / 2 | False |
+| prbs_4bit | Alice–Bob | 91.01% | 100.00% | 8 / 0 / 0 | True |
+| prbs_4bit | Alice–Eve1-Alice | 69.78% | 69.76% | 0 / 4 / 4 | False |
+| prbs_4bit | Bob–Eve1-Bob | 76.63% | 75.03% | 0 / 6 / 2 | False |
 
 ## Privacy Amplification Stage (PA.pdf Section 3.2.6, Equations 3.37–3.53)
 
@@ -536,30 +528,22 @@ where $N_{\text{mismatch}, c} = \sum_{j=0}^{255} (K_{\text{source}, c}[j] \ne K_
 
 Aggregated summary metrics report the mean post-PA KAR across all chunks, total matching chunk count, and overall exact match status.
 
-### 5. Four-Path Segmented Privacy Amplification Results (Dummy Dataset, N = 491) (131-bit segments, BCH(2047, 166, 348))
-- **Supported Paths**: `quant_2bit` (8 keys), `quant_4bit` (15 keys), `prbs_2bit` (30 keys), `prbs_4bit` (30 keys).
-- **All 4 Channels Independently Processed with Channel Isolation**: Alice, Bob, Eve1-Alice, Eve1-Bob.
-- **Bidirectional Transmission Observation Model**:
-  1. `Alice–Bob`: Legitimate communication pair (Alice reference vs Bob receiver, using Alice helper data).
-  2. `Alice–Eve1-Alice`: Passive eavesdropper overhearing Alice (Alice reference vs Eve1-Alice receiver, using Alice helper data).
-  3. `Bob–Eve1-Bob`: Passive eavesdropper overhearing Bob (Bob reference vs Eve1-Bob receiver, using Bob helper data).
+### 5. Hasil SHA-256 per segmen sesudah BCH(127,71,8)
 
-| Path | Evaluation Pair | Reference / Source | Receiver | Chunks | Pre-PA KAR | Post-PA Mean KAR | Δ (pp) | Exact Matches | Match Rate | All Match |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| quant_2bit | Alice–Bob | Alice | Bob | 8 | 100.00% | 100.00% | +0.00 | 8 / 8 | 100.00% | TRUE |
-| quant_2bit | Alice–Eve1-Alice | Alice | Eve1-Alice | 8 | 49.80% | 51.03% | +1.23 | 0 / 8 | 0.00% | FALSE |
-| quant_2bit | Bob–Eve1-Bob | Bob | Eve1-Bob | 8 | 62.73% | 49.32% | -13.41 | 0 / 8 | 0.00% | FALSE |
-| quant_4bit | Alice–Bob | Alice | Bob | 15 | 100.00% | 100.00% | +0.00 | 15 / 15 | 100.00% | TRUE |
-| quant_4bit | Alice–Eve1-Alice | Alice | Eve1-Alice | 15 | 74.90% | 50.03% | -24.87 | 0 / 15 | 0.00% | FALSE |
-| quant_4bit | Bob–Eve1-Bob | Bob | Eve1-Bob | 15 | 81.36% | 49.69% | -31.68 | 0 / 15 | 0.00% | FALSE |
-| prbs_2bit | Alice–Bob | Alice | Bob | 30 | 100.00% | 100.00% | +0.00 | 30 / 30 | 100.00% | TRUE |
-| prbs_2bit | Alice–Eve1-Alice | Alice | Eve1-Alice | 30 | 52.85% | 50.64% | -2.21 | 0 / 30 | 0.00% | FALSE |
-| prbs_2bit | Bob–Eve1-Bob | Bob | Eve1-Bob | 30 | 62.12% | 50.44% | -11.68 | 0 / 30 | 0.00% | FALSE |
-| prbs_4bit | Alice–Bob | Alice | Bob | 30 | 100.00% | 100.00% | +0.00 | 30 / 30 | 100.00% | TRUE |
-| prbs_4bit | Alice–Eve1-Alice | Alice | Eve1-Alice | 30 | 69.78% | 50.38% | -19.40 | 0 / 30 | 0.00% | FALSE |
-| prbs_4bit | Bob–Eve1-Bob | Bob | Eve1-Bob | 30 | 76.63% | 51.58% | -25.05 | 0 / 30 | 0.00% | FALSE |
-
----
+| Jalur | Pasangan | Segmen | KAR sebelum PA | KAR sesudah PA | Segmen identik |
+| --- | --- | --- | --- | --- | --- |
+| quant_2bit | Alice–Bob | 8 | 100.00% | 100.00% | 8/8 |
+| quant_2bit | Alice–Eve1-Alice | 8 | 50.10% | 49.27% | 0/8 |
+| quant_2bit | Bob–Eve1-Bob | 8 | 60.59% | 48.49% | 0/8 |
+| quant_4bit | Alice–Bob | 15 | 100.00% | 100.00% | 15/15 |
+| quant_4bit | Alice–Eve1-Alice | 15 | 75.05% | 50.62% | 0/15 |
+| quant_4bit | Bob–Eve1-Bob | 15 | 80.30% | 49.74% | 0/15 |
+| prbs_2bit | Alice–Bob | 30 | 100.00% | 100.00% | 30/30 |
+| prbs_2bit | Alice–Eve1-Alice | 30 | 52.85% | 50.13% | 0/30 |
+| prbs_2bit | Bob–Eve1-Bob | 30 | 59.11% | 49.95% | 0/30 |
+| prbs_4bit | Alice–Bob | 30 | 100.00% | 100.00% | 30/30 |
+| prbs_4bit | Alice–Eve1-Alice | 30 | 69.76% | 49.51% | 0/30 |
+| prbs_4bit | Bob–Eve1-Bob | 30 | 75.03% | 50.23% | 0/30 |
 
 ## Statistical Randomness Testing Stage (NIST SP 800-22 Rev. 1a)
 
@@ -675,27 +659,27 @@ CSV dan JSON memuat hasil per kunci dengan nama `block_frequency`, `cusum_forwar
 
 ### 3. Hasil evaluasi per kunci pada data sintetis
 
-Tabel berikut dihitung ulang dari 332 kunci SHA-256 dalam `outputs/dummy_rssi_pa_keys.csv` arsip penelitian. Seluruh hasil dapat dihitung untuk semua kunci. Kolom uji menunjukkan jumlah kunci yang lulus pada $\alpha=0{,}01$. Kolom “Lulus semua” menghitung observasi per kanal. Jika Alice dan Bob menghasilkan kunci identik, tabel tetap mencatat satu observasi untuk setiap kanal.
+Pengujian CLI menghasilkan 332 observasi *digest* pada empat jalur dan empat kanal. Kolom berikut melaporkan jumlah hasil lulus pada ambang 0,01.
 
-| Jalur | Kanal | Jumlah kunci | Monobit | Runs | ApEn | Block Freq. | Cusum maju | Cusum balik | Longest Run | Lulus semua |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Jalur | Kanal | Jumlah | Monobit | Runs | ApEn | Block Freq. | Cusum maju | Cusum balik | Longest Run | Lulus semua |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | quant_2bit | Alice | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 |
 | quant_2bit | Bob | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 |
-| quant_2bit | Eve1-Alice | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 |
-| quant_2bit | Eve1-Bob | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 |
+| quant_2bit | Eve1-Alice | 8 | 7 | 8 | 7 | 8 | 6 | 7 | 8 | 6 |
+| quant_2bit | Eve1-Bob | 8 | 7 | 8 | 8 | 8 | 7 | 7 | 8 | 7 |
 | quant_4bit | Alice | 15 | 15 | 15 | 15 | 15 | 15 | 15 | 15 | 15 |
 | quant_4bit | Bob | 15 | 15 | 15 | 15 | 15 | 15 | 15 | 15 | 15 |
-| quant_4bit | Eve1-Alice | 15 | 14 | 15 | 15 | 14 | 14 | 14 | 15 | 13 |
-| quant_4bit | Eve1-Bob | 15 | 15 | 15 | 15 | 14 | 15 | 15 | 15 | 14 |
+| quant_4bit | Eve1-Alice | 15 | 15 | 15 | 15 | 15 | 15 | 15 | 15 | 15 |
+| quant_4bit | Eve1-Bob | 15 | 15 | 15 | 14 | 14 | 15 | 15 | 15 | 13 |
 | prbs_2bit | Alice | 30 | 28 | 30 | 30 | 30 | 27 | 28 | 30 | 27 |
 | prbs_2bit | Bob | 30 | 28 | 30 | 30 | 30 | 27 | 28 | 30 | 27 |
-| prbs_2bit | Eve1-Alice | 30 | 29 | 30 | 30 | 30 | 29 | 30 | 29 | 28 |
+| prbs_2bit | Eve1-Alice | 30 | 30 | 29 | 30 | 30 | 30 | 30 | 30 | 29 |
 | prbs_2bit | Eve1-Bob | 30 | 30 | 30 | 30 | 30 | 30 | 30 | 30 | 30 |
 | prbs_4bit | Alice | 30 | 30 | 30 | 30 | 30 | 30 | 30 | 30 | 30 |
 | prbs_4bit | Bob | 30 | 30 | 30 | 30 | 30 | 30 | 30 | 30 | 30 |
-| prbs_4bit | Eve1-Alice | 30 | 30 | 30 | 30 | 30 | 30 | 30 | 30 | 30 |
-| prbs_4bit | Eve1-Bob | 30 | 30 | 30 | 30 | 30 | 30 | 30 | 30 | 30 |
-| **Total** | | **332** | **326** | **332** | **332** | **330** | **324** | **327** | **331** | **321** |
+| prbs_4bit | Eve1-Alice | 30 | 29 | 29 | 30 | 29 | 29 | 30 | 30 | 27 |
+| prbs_4bit | Eve1-Bob | 30 | 30 | 30 | 30 | 29 | 30 | 30 | 30 | 29 |
+| Total |  | 332 | 325 | 330 | 330 | 329 | 322 | 326 | 332 | 316 |
 
 *(Note on Superseded Exploratory Runs: Earlier single-digest runs tested only a single 256-bit hash of the entire bitstream. The current authoritative architecture segments bitstreams into 131-bit chunks and evaluates every resulting 256-bit key independently).*
 
@@ -724,16 +708,14 @@ Governed by `PA.pdf` **Section 3.2.8.b, Equation (3.63), page 34–35**:
 
 ### 3. Four-Path KGR Results on Dummy Dataset ($N=491$)
 
-Historical timing benchmark from the original three-test profile. Regenerate KGR with `--kgr` to measure throughput using the seven-outcome acceptance rule. Durations vary by host and run.
+Pengukuran pada satu eksekusi CLI sintetis. Durasi dan KGR akan berbeda sesuai perangkat.
 
-| Path | Total chunks | Accepted chunks (Alice) | Raw bits | Accepted bits | Duration (ms) | Raw KGR (bps) | Accepted KGR (bps) | Alice–Bob matches | Alice–Bob KAR |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| quant_2bit | 8 | 8 | 2048 | 2048 | 35.492 | 57702.49 | 57702.49 | 8 / 8 | 100.00% |
-| quant_4bit | 15 | 15 | 3840 | 3840 | 40.988 | 93686.41 | 93686.41 | 15 / 15 | 100.00% |
-| prbs_2bit | 30 | 28 | 7680 | 7168 | 112.242 | 68423.58 | 63862.01 | 30 / 30 | 100.00% |
-| prbs_4bit | 30 | 30 | 7680 | 7680 | 99.281 | 77355.96 | 77355.96 | 30 / 30 | 100.00% |
-
-*(Note: Timing reflects software processing on the host CPU with pre-warmed JIT caches. It does not measure physical over-the-air communication latency or empirical channel probing rate).*
+| Jalur | Segmen diterima Alice | Bit diterima | Durasi (ms) | KGR diterima (bit/s) |
+| --- | --- | --- | --- | --- |
+| quant_2bit | 8/8 | 2048 | 27.268 | 75107.21 |
+| quant_4bit | 15/15 | 3840 | 30.785 | 124735.96 |
+| prbs_2bit | 27/30 | 6912 | 43.697 | 158181.93 |
+| prbs_4bit | 30/30 | 7680 | 43.677 | 175834.40 |
 
 ---
 
@@ -841,4 +823,4 @@ Grafik BCH memperlihatkan KAR sebelum dan sesudah rekonsiliasi, pemulihan blok e
 
 The results of this analysis are strictly for **software validation** using synthetic dummy data. The resulting correlation coefficients and Key Agreement Rates **must not be used to draw empirical security conclusions or characterize real physical channel propagation**, as physical channel probing is postponed, not replaced. Parameters such as $W=50$ and $\alpha=0.5$ are provisional software-validation settings, not optimized physical-channel parameters. Deterministic LFSR expansion does not add physical channel entropy. Public helper data reveals linear parity constraints and leaks up to $(n - k)$ bits per block.
 
-The seven NIST SP 800-22 outcomes describe statistical properties of synthetic SHA-256 digests. Physical entropy and cryptographic unpredictability require separate evaluation. Key Generation Rate (KGR) measures pure software processing throughput on a local computer with pre-warmed JIT caches; it does **not** represent an empirical over-the-air channel probing rate. Matching keys from Bob are never double-counted to inflate generated bit counts.
+The seven NIST SP 800-22 outcomes describe statistical properties of synthetic SHA-256 digests. Physical entropy and cryptographic unpredictability require separate evaluation. Key Generation Rate (KGR) measures pure software processing throughput on a local computer with precomputed BCH parity columns; it does **not** represent an empirical over-the-air channel probing rate. Matching keys from Bob are never double-counted to inflate generated bit counts.

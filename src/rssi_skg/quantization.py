@@ -36,7 +36,7 @@ Evaluation Metric:
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import math
 from pathlib import Path
@@ -143,6 +143,7 @@ class ChannelQuantizationResult:
     level_frequencies: dict[str, dict[int, dict[str, float | int]]]
     pair_metrics: list[dict[str, Any]]
     figure_paths: tuple[Path, Path] | None = None
+    filtered_values: dict[str, tuple[float, ...]] = field(default_factory=dict, repr=False)
 
 
 def quantize_series(
@@ -450,6 +451,7 @@ def quantize_channels(
         sample_count=expected_length,
         num_segments=num_segments,
         levels=levels_dict,
+        filtered_values={ch: tuple(map(float, channels[ch])) for ch in channel_names},
         thresholds=thresholds_dict,
         bitstreams_2bit=bitstreams_2bit,
         bitstreams_4bit=bitstreams_4bit,
