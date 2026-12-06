@@ -1,10 +1,10 @@
 # Project Progress & Handoff: RSSI-based Secret Key Generation (SKG)
 
-## Konfigurasi rekonsiliasi aktif
+## Active reconciliation configuration
 
-BCH(127,71,8) satu tahap memakai *interleaver* 44 kolom dan satu transkrip syndrome Alice. Uji `--reconcile --pa --nist --kgr` pada 491 sampel sintetis menghasilkan 448 bit publik untuk 982 bit masukan kanonis. Detail implementasi dan pemasangan tersedia di [README](../README.md#rekonsiliasi-bch-dengan-syndrome-publik).
+Single-stage BCH(127,71,8) uses a 44-column interleaver. Alice sends one public syndrome transcript. Running `--reconcile --pa --nist --kgr` on 491 synthetic samples produced 448 public bits for 982 canonical input bits. The [README](../README.md#bch-reconciliation-with-public-syndromes) describes the implementation and installation.
 
-| Jalur | Bit dipertahankan | KAR Alice–Bob | KAR Alice–Eve1-Alice | KAR Bob–Eve1-Bob |
+| Path | Bits retained | Alice–Bob KAR | Alice–Eve1-Alice KAR | Bob–Eve1-Bob KAR |
 | --- | --- | --- | --- | --- |
 | quant_2bit | 982/982 | 100.00% | 50.10% | 60.59% |
 | quant_4bit | 1964/1964 | 100.00% | 75.05% | 80.30% |
@@ -63,7 +63,7 @@ f(x) = c_m x^m + c_{m-1} x^{m-1} + \dots + c_1 x + c_0 \qquad (3.24)
 S_{i+m} = \left(\sum_{j=0}^{m-1} C_j S_{i+j}\right) \bmod 2 \qquad (3.25)
 ```
 
-5. **Rekonsiliasi BCH**. Alice memublikasikan $S_i=HA_i \bmod 2$ per blok. Bob menggunakan observasi lokal untuk dekode OSD orde 2. Rumus dan konvensi koefisien tersedia di [metodologi](methodology.md#rekonsiliasi-bch-dengan-syndrome-publik).
+5. **BCH reconciliation**. Alice publishes $S_i=HA_i \bmod 2$ for each block. Bob uses his local observations for order-two OSD. The [methodology](methodology.md#bch-reconciliation-with-public-syndromes) gives the equations and coefficient convention.
 
 6. **Privacy Amplification (Bit-Level SHA-256)**: As defined in **`PA.pdf`, Section 3.2.6, Equations (3.37)–(3.53), pages 30–33** and **FIPS PUB 180-4**:
 ```math
@@ -80,7 +80,7 @@ Final Secret Key Agreement Rate (KAR) is evaluated strictly per **`PA.pdf` Secti
 \text{exact\_key\_match} = (K_{\text{source}} == K_{\text{receiver}})
 ```
 
-7. **Statistical Randomness Testing (NIST SP 800-22 Rev. 1a)**. Persamaan (3.65)–(3.73) pada §3.2.8.d `PA.pdf` mendasari Monobit, Runs, dan Approximate Entropy. Block Frequency, kedua arah Cumulative Sums, dan Longest Run of Ones mengacu langsung pada NIST SP 800-22 Rev. 1a.
+7. **Statistical randomness testing (NIST SP 800-22 Rev. 1a)**. Equations (3.65)–(3.73) in Section 3.2.8.d of `PA.pdf` cover the Monobit, Runs, and Approximate Entropy tests. Block Frequency, both directions of Cumulative Sums, and Longest Run of Ones follow NIST SP 800-22 Rev. 1a directly.
 - **Frequency (Monobit) Test (Equations 3.65–3.66, NIST Sec 2.1)**:
   $$S_n = \sum_{i=1}^n (2\varepsilon_i - 1), \qquad s_{\text{obs}} = \frac{|S_n|}{\sqrt{n}}, \qquad P\text{-value} = \text{erfc}\left(\frac{s_{\text{obs}}}{\sqrt{2}}\right)$$
 - **Runs Test (Equations 3.67–3.69, NIST Sec 2.3)**:
@@ -92,9 +92,9 @@ Final Secret Key Agreement Rate (KAR) is evaluated strictly per **`PA.pdf` Secti
   $$\text{ApEn}(m) = \phi(m) - \phi(m+1), \qquad \chi^2 = \max(0.0, 2n[\ln 2 - \text{ApEn}(m)])$$
   $$P\text{-value} = Q\left(2^{m-1}, \frac{\chi^2}{2}\right) = \text{gammaincc}\left(2^{m-1}, \frac{\chi^2}{2}\right)$$
   Constraint recommendation per NIST Sec 2.12.7: $m < \lfloor \log_2 n \rfloor - 5$. For 256-bit keys ($n=256$), $\lfloor \log_2 256 \rfloor - 5 = 3$, so default $m=2$ strictly satisfies $m < 3$.
-- **Block Frequency** (§2.2 dan §3.2) mengukur deviasi proporsi bit satu dalam delapan blok 32 bit per kunci.
-- **Cumulative Sums** (§2.13 dan §3.13) menghitung simpangan absolut maksimum dari jumlah parsial, dari bit awal dan dari bit akhir. Setiap arah menghasilkan satu nilai $p$.
-- **Longest Run of Ones** (§2.4 dan §3.4) mengukur deretan bit satu terpanjang dalam masing-masing dari 32 blok 8 bit per kunci.
+- **Block Frequency** (Sections 2.2 and 3.2) measures deviations in the proportion of ones in eight 32-bit blocks per key.
+- **Cumulative Sums** (Sections 2.13 and 3.13) measures the maximum absolute deviation of the partial sums, reading from the start and from the end. Each direction produces one $p$-value.
+- **Longest Run of Ones** (Sections 2.4 and 3.4) measures the longest run of consecutive ones in each of the 32 eight-bit blocks per key.
 - **Significance Level & Acceptance**: $\alpha = 0.01$. A key is accepted if and only if all seven outcomes are applicable and pass ($P\text{-value} \ge \alpha$).
 
 8. **Key Generation Rate (KGR) Measurement**: Governed by **`PA.pdf`, Section 3.2.8.b, Equation (3.63), page 35**:
@@ -146,14 +146,14 @@ Final Secret Key Agreement Rate (KAR) is evaluated strictly per **`PA.pdf` Secti
   - Output recurrence strictly satisfied per `PA.pdf` Equation (3.25) within each sample block.
   - Explicit zero-seed handling: seed `00` locked up at state 0 with actual period 1.
   - Companion multi-sheet XLSX export and 2×2 PRBS KAR comparison figure (`plot_prbs_kar_comparison_figure`).
-- **Rekonsiliasi BCH** memakai representasi dua bit per sampel, interleaving 44 kolom dan delapan syndrome publik pada Data 1. Ekspor mempertahankan semua posisi dan mencatat kegagalan atau kesalahan dekode per blok.
+- **BCH reconciliation** uses two bits per sample, a 44-column interleaver, and eight public syndromes for Data 1. The exports retain every bit position and record detected failures and miscorrections per block.
 
 - **Privacy amplification** uses SHA-256 on successive segments of up to 131 bits. The last segment uses its actual bit length. Each channel produces 8, 15, 30 and 30 digests on the four paths respectively (83 per channel, 332 total).
 
   - **NIST SP 800-22 Randomness Testing (`src/rssi_skg/nist.py`)**:
-    - Untuk setiap kunci 256 bit, modul menghitung Monobit, Runs, Approximate Entropy ($m=2$), Block Frequency ($M=32$), Cumulative Sums maju dan balik, serta Longest Run of Ones ($M=8$). Nilai bawaan $\alpha=0{,}01$.
-    - `overall_accepted` dipakai dalam perhitungan KGR. CSV dan JSON mencatat ketujuh hasil per kunci. JSON menyimpan parameter blok, statistik, nilai $p$ dengan presisi penuh, dan status penerapan.
-    - Lembar Excel `NIST Randomness` menampilkan tujuh hasil per kunci. Kolom T–AI memuat empat hasil tambahan dengan statistik, nilai $p$, keputusan, dan alasan. Kolom S menyimpan keputusan keseluruhan. Parameter aktual tersedia pada lembar `Config & Disclaimers`.
+    - For each 256-bit key, the module evaluates Monobit, Runs, Approximate Entropy ($m=2$), Block Frequency ($M=32$), Cumulative Sums in both directions, and Longest Run of Ones ($M=8$). The default significance level is $\alpha=0.01$.
+    - The KGR calculation uses `overall_accepted`. The CSV and JSON record all seven results per key. The JSON includes block parameters, statistics, full-precision $p$-values, and test applicability.
+    - The `NIST Randomness` Excel worksheet displays all seven results per key. Columns T–AI give the statistics, $p$-values, decisions, and reasons for the four additional results. Column S gives the overall decision. The `Config & Disclaimers` worksheet lists the parameters used.
 
   - **Key Generation Rate (KGR) Measurement (`src/rssi_skg/kgr.py`)**:
     - Implements KGR per `PA.pdf` Section 3.2.8.b, Equation (3.63): $\text{KGR} = N_{\text{bit}} / T$ (bps).
@@ -164,7 +164,7 @@ Final Secret Key Agreement Rate (KAR) is evaluated strictly per **`PA.pdf` Secti
 
 ## 4. Key Source & Test File Responsibilities
 - `src/rssi_skg/nist.py`: NIST SP 800-22 statistical test suite (`monobit_test`, `runs_test`, `approximate_entropy_test`, `block_frequency_test`, `cumulative_sums_test`, `longest_run_of_ones_test`), key validator (`evaluate_key_randomness`, `evaluate_pa_keys_randomness`), and artifact exporters (`export_nist_metrics_csv`, `export_nist_config_json`).
-- `tests/test_nist.py` mencakup vektor resmi, batas panjang dan ukuran blok, dua arah *Cusum*, aturan penerimaan, serta ekspor CSV dan JSON.
+- `tests/test_nist.py` covers official test vectors, input-length and block-size limits, both directions of Cumulative Sums, the acceptance rule, and CSV and JSON export.
 - `src/rssi_skg/kgr.py`: High-resolution software KGR measurement (`measure_multipath_kgr`, `execute_timed_path_pipeline`), cache pre-warming (`warm_up_bch_cache`), injectable mock clock support, and companion Excel exporter (`export_evaluation_workbook_xlsx`).
 - `src/rssi_skg/privacy_amplification.py`: Bit-level SHA-256 Privacy Amplification engine per FIPS 180-4 (`PA.pdf` Section 3.2.6), bit-level padding (`pad_bitstream`), 64-round compression (`sha256_bitstream`), `PrivacyAmplificationConfig`, `ChannelPrivacyAmplificationResult`, `PairPrivacyAmplificationResult`, `MultiPathPrivacyAmplificationResult`, `amplify_privacy_all_paths`, artifact exporters (`export_pa_metrics_csv`, `export_pa_keys_csv`, `export_pa_config_json`, `export_pa_workbook_xlsx`), and `verify_against_hashlib`.
 - `src/rssi_skg/reconciliation.py` manages one Alice transcript, local receiver decoding and exports. `src/rssi_skg/syndrome.py` implements the binary syndrome and OSD kernel.
@@ -178,11 +178,11 @@ Final Secret Key Agreement Rate (KAR) is evaluated strictly per **`PA.pdf` Secti
 
 ## 5. Verification records
 
-Uji terintegrasi memakai workbook asli sintetis dan segmentasi SHA-256 maksimum 131 bit.
+The end-to-end test used the original synthetic workbook and SHA-256 input segments of up to 131 bits.
 
 ### BCH
 
-| Jalur | Pasangan | KAR sebelum | KAR sesudah | Blok tepat / gagal terdeteksi / salah dekode | Semua bit identik |
+| Path | Pair | Pre-BCH KAR | Post-BCH KAR | Blocks correct / detected failure / miscorrected | All bits identical |
 | --- | --- | --- | --- | --- | --- |
 | quant_2bit | Alice–Bob | 87.88% | 100.00% | 8 / 0 / 0 | True |
 | quant_2bit | Alice–Eve1-Alice | 49.80% | 50.10% | 0 / 4 / 4 | False |
@@ -199,7 +199,7 @@ Uji terintegrasi memakai workbook asli sintetis dan segmentasi SHA-256 maksimum 
 
 ### Privacy amplification
 
-| Jalur | Pasangan | Segmen | KAR sebelum PA | KAR sesudah PA | Segmen identik |
+| Path | Pair | Segments | Pre-PA KAR | Post-PA KAR | Matching segments |
 | --- | --- | --- | --- | --- | --- |
 | quant_2bit | Alice–Bob | 8 | 100.00% | 100.00% | 8/8 |
 | quant_2bit | Alice–Eve1-Alice | 8 | 50.10% | 49.27% | 0/8 |
@@ -214,11 +214,11 @@ Uji terintegrasi memakai workbook asli sintetis dan segmentasi SHA-256 maksimum 
 | prbs_4bit | Alice–Eve1-Alice | 30 | 69.76% | 49.51% | 0/30 |
 | prbs_4bit | Bob–Eve1-Bob | 30 | 75.03% | 50.23% | 0/30 |
 
-### Hasil verifikasi NIST
+### NIST verification results
 
-Hasil NIST dari pengujian ulang empat jalur, tujuh hasil per *digest*.
+The table shows how many digests passed all seven NIST outcomes in a repeat run across the four paths.
 
-| Jalur | Alice | Bob | Eve1-Alice | Eve1-Bob |
+| Path | Alice | Bob | Eve1-Alice | Eve1-Bob |
 | --- | --- | --- | --- | --- |
 | quant_2bit | 8/8 | 8/8 | 6/8 | 7/8 |
 | quant_4bit | 15/15 | 15/15 | 15/15 | 13/15 |
@@ -227,18 +227,18 @@ Hasil NIST dari pengujian ulang empat jalur, tujuh hasil per *digest*.
 
 ### KGR
 
-Pengukuran satu eksekusi CLI lokal.
+These timings are from one local CLI run.
 
-| Jalur | Segmen diterima Alice | Bit diterima | Durasi (ms) | KGR diterima (bit/s) |
+| Path | Segments accepted for Alice | Accepted bits | Duration (ms) | Accepted KGR (bits/s) |
 | --- | --- | --- | --- | --- |
 | quant_2bit | 8/8 | 2048 | 27.268 | 75107.21 |
 | quant_4bit | 15/15 | 3840 | 30.785 | 124735.96 |
 | prbs_2bit | 27/30 | 6912 | 43.697 | 158181.93 |
 | prbs_4bit | 30/30 | 7680 | 43.677 | 175834.40 |
 
-## 6. Menjalankan CLI di PowerShell
+## 6. Running the CLI in PowerShell
 
-Jalankan perintah dari direktori yang berisi `pyproject.toml`. Panduan CLI di README memuat perintah untuk setiap tahap serta daftar nama berkas. [Panduan CLI dan folder keluaran](../README.md#3-menjalankan-cli-per-tahap).
+Run the commands from the directory containing `pyproject.toml`. The [CLI guide and output directories](../README.md#3-running-the-cli-by-stage) section lists the commands for each stage and their output filenames.
 
 ```powershell
 $pythonRssi = ".\.venv\Scripts\python.exe"
@@ -248,9 +248,9 @@ $dataRssi = "data/raw/dummy/Data 1.xlsx"
 & $pythonRssi -m rssi_skg -i $dataRssi --nist --kgr
 ```
 
-Filter menghasilkan berkas di `outputs/filter/`. Evaluasi NIST dan KGR pada baris terakhir menulis CSV dan JSON kedua tahap ke `outputs/evaluation/`, bersama *workbook* `Data_1_evaluation.xlsx`. Ekspor bawaan mengikuti tahap yang disebutkan pada perintah. Tujuan eksplisit langsung di bawah `outputs/` menggunakan nama lama di subfolder tahap yang sesuai. Tabel verifikasi historis di atas tetap merujuk ke berkas dari arsip asal.
+The filter writes to `outputs/filter/`. The last command writes the NIST and KGR CSV and JSON files, together with `Data_1_evaluation.xlsx`, to `outputs/evaluation/`. By default, the CLI exports the stages named in the command. If a legacy output path points directly under `outputs/`, the CLI keeps the filename and writes to the corresponding stage directory. The historical verification tables above refer to the files from the original archive.
 
-Verifikasi ekspor gabungan menggunakan 332 kunci PA dan data waktu KGR dari arsip. CLI membuat dua CSV, dua JSON, dan satu XLSX di `outputs/evaluation/`. Lembar `NIST Randomness` memuat tujuh nilai $p$ per kunci dan lembar `KGR Metrics` memuat empat jalur.
+The combined export was verified using 332 privacy-amplification keys and the archived KGR timings. The CLI produced two CSV files, two JSON files, and one XLSX workbook in `outputs/evaluation/`. The `NIST Randomness` worksheet contains seven $p$-values per key, and `KGR Metrics` covers all four paths.
 
 ## 7. Current Git State & Verification
 - **Active Branch**: `main`.
@@ -265,7 +265,7 @@ Verifikasi ekspor gabungan menggunakan 332 kunci PA dan data waktu KGR dari arsi
   - PRBS bit expansion is deterministic and does not add physical channel entropy.
   - Helper data reveals parity relations and leaks information; SHA-256 output length (256 bits) does not establish 256 bits of min-entropy.
   - **NIST Randomness & KGR Scope**:
-    - Ketujuh hasil NIST mengukur karakteristik statistik kunci sintetis. Penilaian entropi sumber dan keamanan kunci memerlukan bukti terpisah.
+    - The seven NIST outcomes describe statistical properties of the synthetic keys. Assessing source entropy and key security requires separate evidence.
     - Repeated software timing runs do NOT constitute independent randomness samples. Duplicate matching keys from Bob are never concatenated or double-counted to inflate bit counts.
     - KGR measures pure software processing throughput ($N_{\text{accepted\_bits}} / T$) on a local machine with a precomputed BCH parity matrix, NOT an empirical channel probing rate or over-the-air throughput.
 - **Pipeline Roadmap**:

@@ -1,7 +1,3 @@
-# Measured Raw Data
+# Raw channel measurements
 
-Direktori ini dicadangkan untuk penyimpanan data pengukuran channel probing fisik (empirical measurements).
-
-Catatan metodologis:
-- Channel probing saat ini ditunda (*postponed*), bukan digantikan (*not replaced*).
-- Ketika pengukuran channel fisik dilakukan, data mentah dari transceiver Alice, Bob, dan Eve akan disimpan di sini.
+This directory is reserved for data collected during physical channel probing. Probing is planned for a later phase. Store the raw measurements from the Alice, Bob, and Eve transceivers here when they become available.

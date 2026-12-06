@@ -64,7 +64,7 @@ PRBS_RSSI/
   - `correlation.py`: Zero-lag Pearson correlation coefficient computation (`PA.pdf` Equation 3.62).
   - `quantization.py`: Modified Adaptive Dual-Threshold Quantization (MADQ) engine, dual Gray 2-bit and 4-bit bitstream generation, and KAR calculation (`PA.pdf` Section 3.2.3 and Eq 3.64).
   - `prbs.py`: Galois XOR-LFSR bit expansion engine, per-sample seed initialization, zero-seed lockup handling, and multi-channel KAR evaluation (`PA.pdf` Section 3.2.4 as background).
-  - `reconciliation.py`: Rekonsiliasi syndrome BCH, evaluasi empat jalur, dan ekspor hasil. Operasi matriks paritas dan OSD tersedia di `syndrome.py`.
+  - `reconciliation.py` manages BCH syndrome reconciliation, evaluates all four paths, and exports the results. `syndrome.py` implements the parity-check matrix operations and ordered-statistics decoding (OSD).
   - `privacy_amplification.py`: Bit-level SHA-256 Privacy Amplification engine, FIPS PUB 180-4 padding, 256-bit secret key extraction, and multi-channel KAR evaluation (`PA.pdf` Section 3.2.6, Equations 3.37–3.53).
   - `nist.py`: NIST SP 800-22 Rev. 1a, six tests and seven per-key outcomes (Monobit, Runs, Approximate Entropy, Block Frequency, Cumulative Sums forward/reverse, Longest Run of Ones).
   - `kgr.py`: Key Generation Rate (KGR) measurement, high-resolution monotonic timer, BCH cache warm-up, and multi-sheet evaluation Excel workbook (`PA.pdf` Section 3.2.8.b, Equation 3.63).
@@ -432,36 +432,36 @@ In `PA.pdf` Section 3.2.4, an LFSR is assumed to operate from a non-zero initial
 
 ---
 
-## Rekonsiliasi BCH dengan syndrome publik
+## BCH reconciliation with public syndromes
 
-Konfigurasi bersama ialah BCH(127,71,8) biner *primitive narrow-sense*, dengan jarak desain 17 dan *interleaver* persegi panjang 44 kolom. Rekonsiliasi satu tahap menerima keluaran jalur kuantisasi atau keluaran setelah ekspansi PRBS. Setiap kata pada jalur dipetakan kembali ke level lokal 0, 1, atau 2, lalu diwakili oleh pasangan 00, 01, atau 11. Untuk konfigurasi standar pemetaan itu dapat dibalik. Kedua bit per sampel disusun menurut waktu.
+All four paths use the same binary primitive narrow-sense BCH(127,71,8) code, with designed distance 17 and a 44-column rectangular interleaver. Single-stage reconciliation takes the output of quantization or PRBS expansion. Each encoded word maps back to one of three local levels, 0, 1, or 2, represented by 00, 01, or 11, respectively. This mapping is reversible with the standard settings. The two bits per sample are ordered by sample time.
 
-Alice menulis deret tersebut per baris pada 44 kolom, membacanya per kolom, melewati sel kosong, dan membentuk blok hingga 127 bit. Untuk setiap blok, Alice mengirim **satu syndrome 56 bit**.
+Alice writes the sequence row by row into 44 columns and reads it column by column, skipping empty cells. She groups the result into blocks of up to 127 bits and sends **one 56-bit syndrome per block**.
 
 $$ S_i = H A_i \pmod 2. $$
 
-$A_i$ adalah vektor kolom. Kolom $j$ dari $H$ berisi koefisien $x^j \bmod g(x)$, mulai dari derajat terendah (indeks nol). Polinomial generator direpresentasikan oleh bilangan heksadesimal `0x195A08E5AACAFEB`. Blok terakhir memakai kolom pertama yang sesuai dengan panjang aktualnya. Pada keempat jalur, level sumber yang sama menghasilkan satu transkrip publik dari Alice per sesi.
+$A_i$ is a column vector. Column $j$ of $H$ contains the coefficients of $x^j \bmod g(x)$, starting at degree zero. The generator polynomial is represented by the hexadecimal integer `0x195A08E5AACAFEB`. The shortened final block uses only the leading columns of $H$ that correspond to its actual length. All four paths encode the same underlying levels, so Alice sends one public transcript per session.
 
-Bob menghitung reliabilitas bit dari RSSI lokal dan ambang kuantisasinya, menerapkan model tiga keadaan dan menjalankan *ordered-statistics decoding* orde 2 pada koset yang ditentukan oleh $S_i$. Setelah pembalikan permutasi, level dikodekan kembali ke format jalur masing-masing. Jika muncul pasangan 10 yang tidak valid, penerima memakai level observasinya pada sampel tersebut dan menandai blok terkait. Seluruh bit tetap masuk ke penyebut KAR. Penghitungan kecocokan bit memakai data referensi secara *offline*. Kedua observasi Eve diproses dengan transkrip Alice yang sama. Untuk pasangan Bob–Eve1-Bob, KAR awal menggunakan Bob sebelum koreksi dan KAR akhir menggunakan keluaran Bob sesudah rekonsiliasi.
+Bob computes bit reliabilities from his local RSSI and quantization thresholds, applies a three-state model, and runs order-two ordered-statistics decoding on the coset identified by $S_i$. After reversing the permutation, he encodes the recovered levels in the output format of each path. If a receiver obtains the invalid pair 10, it retains its observed level for that sample and flags the affected blocks. All bits count toward the KAR denominator. The evaluator compares bits with the reference offline. Both Eve observations use Alice’s public transcript. For Bob–Eve1-Bob, the initial KAR uses Bob’s bits before correction and the final KAR uses Bob’s reconciled output.
 
-Pada `Data 1.xlsx`, 491 sampel menghasilkan 982 bit kanonis, tujuh blok penuh dan satu blok 93 bit. Panjang pesan publik adalah $8(127-71)=448$ bit, yaitu **45,62%** dari 982 bit. Ini batas atas pengungkapan tambahan akibat syndrome sebelum *privacy amplification*. Probabilitas Eve menebak kunci akhir memerlukan model informasi samping Eve. Pemilihan parameter dan verifikasi dilakukan pada rekaman sintetis yang sama.
+In `Data 1.xlsx`, 491 samples produce 982 canonical input bits, seven full blocks and one 93-bit block. The public message contains $8(127-71)=448$ bits, or **45.62%** of the 982 bits. This bounds the additional disclosure through the syndrome before privacy amplification. Estimating Eve’s probability of guessing the final key requires a model of her side information. Parameter selection and verification used the same synthetic recording.
 
-Rujukan untuk konstruksi syndrome adalah Dodis, Ostrovsky, Reyzin dan Smith (2008), §5, Konstruksi 3. Dasar dekoder OSD adalah Fossorier dan Lin (1995). [SIAM Journal on Computing](https://doi.org/10.1137/060651380) · [IEEE Transactions on Information Theory](https://doi.org/10.1109/18.412683).
+Dodis, Ostrovsky, Reyzin and Smith (2008), §5, Construction 3, describe the syndrome construction. Fossorier and Lin (1995) describe ordered-statistics decoding. [SIAM Journal on Computing](https://doi.org/10.1137/060651380) · [IEEE Transactions on Information Theory](https://doi.org/10.1109/18.412683).
 
-### Memasang pembaruan pada proyek asli
+### Applying the update to the original project
 
-Ekstrak ZIP pembaruan di direktori induk folder `PRBS_RSSI` dan gabungkan file dengan jalur relatif yang sama. Jalankan perintah berikut dari dalam `PRBS_RSSI`, menggunakan lingkungan Python proyek.
+Extract the update ZIP into the parent directory of `PRBS_RSSI` and merge files that have the same relative path. Run the following commands from `PRBS_RSSI` in the project’s Python environment.
 
 ```shell
 python -m pip install -e ".[dev]"
 python -m rssi_skg -i "data/raw/dummy/Data 1.xlsx" --reconcile
 ```
 
-Perintah tersebut menghitung ulang hasil dari workbook. Baca `public_transcript` di `outputs/bch/Data_1_bch_config.json` untuk delapan syndrome beserta total sesi. Dalam CSV, `helper_overhead_ratio` memakai panjang keluaran jalur sebagai penyebut, sedangkan `session_syndrome_bound_percent` memakai panjang masukan kanonis. Untuk memperbarui juga hasil tahap berikutnya gunakan `--reconcile --pa --nist --kgr`.
+The command recomputes the results from the workbook. The `public_transcript` field in `outputs/bch/Data_1_bch_config.json` contains the eight syndromes and the session total. In the CSV, the denominator for `helper_overhead_ratio` is the encoded output length of each path. The denominator for `session_syndrome_bound_percent` is the canonical input length. To regenerate the downstream results as well, use `--reconcile --pa --nist --kgr`.
 
-### Hasil rekonsiliasi pada Data 1
+### Reconciliation results for Data 1
 
-| Jalur | Pasangan | KAR sebelum | KAR sesudah | Blok tepat / gagal terdeteksi / salah dekode | Semua bit identik |
+| Path | Pair | Pre-BCH KAR | Post-BCH KAR | Blocks correct / detected failure / miscorrected | All bits identical |
 | --- | --- | --- | --- | --- | --- |
 | quant_2bit | Alice–Bob | 87.88% | 100.00% | 8 / 0 / 0 | True |
 | quant_2bit | Alice–Eve1-Alice | 49.80% | 50.10% | 0 / 4 / 4 | False |
@@ -528,9 +528,9 @@ where $N_{\text{mismatch}, c} = \sum_{j=0}^{255} (K_{\text{source}, c}[j] \ne K_
 
 Aggregated summary metrics report the mean post-PA KAR across all chunks, total matching chunk count, and overall exact match status.
 
-### 5. Hasil SHA-256 per segmen sesudah BCH(127,71,8)
+### 5. Per-segment SHA-256 results after BCH(127,71,8)
 
-| Jalur | Pasangan | Segmen | KAR sebelum PA | KAR sesudah PA | Segmen identik |
+| Path | Pair | Segments | Pre-PA KAR | Post-PA KAR | Matching segments |
 | --- | --- | --- | --- | --- | --- |
 | quant_2bit | Alice–Bob | 8 | 100.00% | 100.00% | 8/8 |
 | quant_2bit | Alice–Eve1-Alice | 8 | 50.10% | 49.27% | 0/8 |
@@ -547,7 +547,7 @@ Aggregated summary metrics report the mean post-PA KAR across all chunks, total 
 
 ## Statistical Randomness Testing Stage (NIST SP 800-22 Rev. 1a)
 
-Tiga pengujian awal mengacu pada `PA.pdf` §3.2.8.d, persamaan (3.65)–(3.73), hlm. 35–37. Empat hasil tambahan mengacu langsung pada NIST SP 800-22 Rev. 1a §2.2, §2.13, dan §2.4.
+The first three tests follow `PA.pdf` §3.2.8.d, Equations (3.65)–(3.73), pp. 35–37. The four additional results follow NIST SP 800-22 Rev. 1a, §§2.2, 2.13 and 2.4.
 
 Each generated 256-bit secret key is evaluated independently across all physical channels (`Alice`, `Bob`, `Eve1-Alice`, `Eve1-Bob`) and all four paths (`quant_2bit`, `quant_4bit`, `prbs_2bit`, `prbs_4bit`). Across the 491-sample `Data 1.xlsx` dataset, this evaluates all **332 generated keys** (83 keys per channel) without silent concatenation or deduplication.
 
@@ -593,75 +593,75 @@ $$
 
 Constraint recommendation per NIST Sec 2.12.7: $m < \lfloor \log_2 n \rfloor - 5$. For 256-bit keys ($n=256$), $\lfloor \log_2 256 \rfloor - 5 = 3$, so default $m=2$ satisfies $m < 3$.
 
-#### 4. *Block Frequency* (§2.2 dan §3.2)
+#### 4. Block Frequency (§§2.2 and 3.2)
 
-Bagi $n$ bit menjadi $N=\lfloor n/M\rfloor$ blok utuh yang saling lepas. Abaikan sisa $n-NM$ bit di akhir. Untuk proporsi bit satu $\pi_j$ dalam blok ke-$j$, hitung
+Divide the $n$ bits into $N=\lfloor n/M\rfloor$ disjoint, complete blocks. Discard the final $n-NM$ bits. For the proportion of ones $\pi_j$ in block $j$, compute
 
 $$
 \chi^2=4M\sum_{j=1}^{N}(\pi_j-1/2)^2,
 \qquad p=Q(N/2,\chi^2/2).
 $$
 
-$Q$ adalah fungsi gamma tak lengkap atas yang diregularisasi. Proyek memilih $M=32$ sehingga kunci 256 bit menghasilkan delapan blok tanpa sisa. Pilihan ini memenuhi §2.2.7 ($n\ge100$, $M\ge20$, $M>0{,}01n$, $N<100$). Parameter Python adalah `NISTConfig(block_frequency_m=32)`. Opsi CLI `--nist-m` mengatur $m$ untuk *Approximate Entropy*.
+$Q$ is the regularized upper incomplete gamma function. With the project’s choice of $M=32$, a 256-bit key yields eight complete blocks. This satisfies the recommendations in §2.2.7 ($n\ge100$, $M\ge20$, $M>0.01n$, $N<100$). The Python setting is `NISTConfig(block_frequency_m=32)`. The CLI option `--nist-m` controls $m$ for Approximate Entropy.
 
-#### 5–6. *Cumulative Sums*, arah maju dan balik (§2.13 dan §3.13)
+#### 5–6. Cumulative Sums, forward and reverse (§§2.13 and 3.13)
 
-Petakan bit ke $X_i=2\varepsilon_i-1$. Untuk arah maju, gunakan $S_j=\sum_{i=1}^jX_i$. Untuk arah balik, gunakan $S_j=\sum_{i=n-j+1}^{n}X_i$. Untuk setiap arah, ambil $z=\max_{1\le j\le n}|S_j|$ dan $a=z/\sqrt n$. Statistik yang diekspor adalah $z$ dalam satuan langkah. Rekomendasi panjang masukan adalah $n\ge100$ bit.
+Map each bit to $X_i=2\varepsilon_i-1$. For the forward direction, use $S_j=\sum_{i=1}^jX_i$. For the reverse direction, use $S_j=\sum_{i=n-j+1}^{n}X_i$. In each direction, set $z=\max_{1\le j\le n}|S_j|$ and $a=z/\sqrt n$. The export reports $z$ in steps. The recommended input length is $n\ge100$ bits.
 
-Dengan $D(u,v)=\Phi(va)-\Phi(ua)$ dan $\Phi$ fungsi distribusi kumulatif normal standar, hitung satu nilai $p$ per arah menggunakan §2.13.4:
+Let $D(u,v)=\Phi(va)-\Phi(ua)$, where $\Phi$ is the standard normal cumulative distribution function. Compute one $p$-value per direction using §2.13.4.
 
 $$
 p=1-\sum_{k=L_1}^{U}D(4k-1,4k+1)
     +\sum_{k=L_2}^{U}D(4k+1,4k+3).
 $$
 
-Batas bilangan bulatnya adalah $U=\lfloor(n/z-1)/4\rfloor$, $L_1=-U$, dan $L_2=\lceil(-n/z-3)/4\rceil$. Kedua arah memakai seluruh kunci.
+The integer bounds are $U=\lfloor(n/z-1)/4\rfloor$, $L_1=-U$, and $L_2=\lceil(-n/z-3)/4\rceil$. Both directions use the entire key.
 
-#### 7. *Longest Run of Ones in a Block* (§2.4 dan §3.4)
+#### 7. Longest Run of Ones in a Block (§§2.4 and 3.4)
 
-Di setiap blok utuh, ukur panjang maksimum deretan bit satu yang berurutan. Penghitungan deretan dimulai kembali pada awal setiap blok. Untuk $n=256$, aturan §2.4.2 memberi $M=8$, sehingga terdapat 32 blok. Setiap blok menyumbang tepat satu observasi ke salah satu kategori berikut.
+Measure the longest run of consecutive ones in each complete block, restarting the count at each block boundary. For $n=256$, §2.4.2 specifies $M=8$, giving 32 blocks. Each block contributes one observation to one of the categories below.
 
-| Panjang deretan maksimum | $\le 1$ | $2$ | $3$ | $\ge 4$ |
+| Longest run | $\le 1$ | $2$ | $3$ | $\ge 4$ |
 |---|---:|---:|---:|---:|
-| Probabilitas $\pi_j$ untuk $M=8$ | $55/256$ | $94/256$ | $59/256$ | $48/256$ |
+| Probability $\pi_j$ for $M=8$ | $55/256$ | $94/256$ | $59/256$ | $48/256$ |
 
-Jika $v_j$ adalah jumlah observasi pada kategori $j$, $N$ adalah jumlah blok utuh, dan $K$ adalah jumlah kategori dikurangi satu, hitung
+Let $v_j$ be the number of observations in category $j$, $N$ the number of complete blocks, and $K$ the number of categories minus one. Compute
 
 $$
 \chi^2=\sum_{j=0}^{K}\frac{(v_j-N\pi_j)^2}{N\pi_j},
 \qquad p=Q(K/2,\chi^2/2).
 $$
 
-Untuk masukan dengan panjang lain, §2.4.2 menetapkan $M=8$ pada $128\le n<6272$, $M=128$ pada $6272\le n<750000$, dan $M=10000$ pada $n\ge750000$. Modul menggunakan kategori dan probabilitas sesuai ukuran blok. Masukan di bawah 128 bit diberi status `applicable=False`.
+For other input lengths, §2.4.2 specifies $M=8$ for $128\le n<6272$, $M=128$ for $6272\le n<750000$, and $M=10000$ for $n\ge750000$. The module uses the categories and probabilities for the selected block size. Inputs below 128 bits are marked `applicable=False`.
 
-**Rujukan primer.** Rukhin dkk. (2010), *A Statistical Test Suite for Random and Pseudorandom Number Generators for Cryptographic Applications*, NIST SP 800-22 Rev. 1a. Bab 2 memuat prosedur dan contoh, Bab 3 memuat dasar statistik. [PDF resmi NIST](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-22r1a.pdf)
+Rukhin et al. (2010), *A Statistical Test Suite for Random and Pseudorandom Number Generators for Cryptographic Applications*, NIST SP 800-22 Rev. 1a. Chapter 2 gives the procedures and examples. Chapter 3 gives the statistical basis. [Official NIST PDF](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-22r1a.pdf)
 
-### 2. Verifikasi dan aturan penerimaan
+### 2. Verification and acceptance criteria
 
-| Contoh NIST | Masukan | Statistik | Nilai $p$ (6 desimal) |
+| NIST example | Input | Test statistic | $p$-value (6 decimal places) |
 |---|---|---:|---:|
-| §2.2.8, *Block Frequency* | 100 bit, $M=10$ | $\chi^2=7{,}2$ | 0,706438 |
-| §2.13.8, *Cumulative Sums Forward* | 100 bit | $z=16$ | 0,219194 |
-| §2.13.8, *Cumulative Sums Reverse* | 100 bit | $z=19$ | 0,114866 |
-| §2.4.8, *Longest Run* | 128 bit, $M=8$, frekuensi $(4,9,3,0)$ | $\chi^2=4{,}882457$ | 0,180609 |
+| §2.2.8, *Block Frequency* | 100 bits, $M=10$ | $\chi^2=7.2$ | 0.706438 |
+| §2.13.8, *Cumulative Sums Forward* | 100 bits | $z=16$ | 0.219194 |
+| §2.13.8, *Cumulative Sums Reverse* | 100 bits | $z=19$ | 0.114866 |
+| §2.4.8, *Longest Run* | 128 bits, $M=8$, category counts $(4,9,3,0)$ | $\chi^2=4.882457$ | 0.180609 |
 
-Untuk mereproduksi contoh pedagogis §2.2.8, panggil `block_frequency_test(bits, m=10, enforce_recommendations=False)`. Pada evaluasi kunci, pemeriksaan rekomendasi selalu aktif. Pada §2.4.8, probabilitas eksak $M=8$ menghasilkan $p=0{,}180609$. Keempat hasil juga diverifikasi terhadap Lampiran B, contoh 4 dan 5. Untuk masing-masing deret satu juta bit dari ekspansi biner $\sqrt{2}$ dan $\sqrt{3}$, semua nilai $p$ cocok hingga enam angka desimal dengan parameter contoh ($M=128$ untuk *Block Frequency*).
+To reproduce the teaching example in §2.2.8, call `block_frequency_test(bits, m=10, enforce_recommendations=False)`. The recommendations are always enforced when evaluating keys. In §2.4.8, the exact probabilities for $M=8$ give $p=0.180609$. All four results were also checked against examples 4 and 5 in Appendix B. For each one-million-bit sequence from the binary expansions of $\sqrt{2}$ and $\sqrt{3}$, the $p$-values agreed to six decimal places with the published settings ($M=128$ for Block Frequency).
 
-Aturan penerimaan proyek mensyaratkan ketujuh hasil berstatus `applicable=True` dan masing-masing memenuhi $p\ge\alpha$, dengan nilai bawaan $\alpha=0{,}01$. Keputusan dihitung dari nilai $p$ sebelum pembulatan. Enam jenis uji menghasilkan tujuh nilai $p$ karena *Cumulative Sums* memiliki dua arah.
+The project accepts a key when all seven results have `applicable=True` and each unrounded $p$-value satisfies $p\ge\alpha$, with $\alpha=0.01$ by default. Six types of tests produce seven $p$-values because Cumulative Sums is evaluated in both directions.
 
-Untuk menerapkan ZIP pembaruan, ekstrak isinya ke direktori proyek yang berisi `pyproject.toml`. Di lingkungan Python proyek, jalankan perintah berikut untuk menghasilkan CSV dan JSON baru dari data contoh.
+After applying the ZIP update, run the following command from the directory containing `pyproject.toml`, using the project’s Python environment. It generates fresh CSV and JSON files from the example data.
 
 ```shell
 python -m rssi_skg -i "data/raw/dummy/Data 1.xlsx" --nist
 ```
 
-CSV dan JSON memuat hasil per kunci dengan nama `block_frequency`, `cusum_forward`, `cusum_reverse`, dan `longest_run_of_ones`. Untuk statistik dan nilai $p$ berpresisi penuh, gunakan `summary[].tests` dalam JSON. Tampilan terminal merangkum jumlah kunci yang diterima. Perintah gabungan `--nist --kgr` pada panduan CLI juga menulis ketujuh nilai $p$ dan keputusan per uji ke lembar `NIST Randomness`. Kolom T–AI, di sebelah kanan `Overall Accepted` (S), memuat statistik, nilai $p$, status, dan alasan untuk keempat hasil tambahan. Status `N/A` berarti syarat uji tidak terpenuhi. Status `NOT RUN` menandai hasil yang belum tersedia pada rekaman lama.
+CSV and JSON exports identify the additional results as `block_frequency`, `cusum_forward`, `cusum_reverse`, and `longest_run_of_ones`. The JSON field `summary[].tests` contains the full-precision statistics and $p$-values. The terminal summarizes the number of accepted keys. The combined `--nist --kgr` command also writes all seven $p$-values and their decisions to the `NIST Randomness` worksheet. Columns T–AI, to the right of `Overall Accepted` (column S), give the statistics, $p$-values, status and reasons for the four additional results. `N/A` means the test conditions were not met. `NOT RUN` indicates that an older record has no result for that test.
 
-### 3. Hasil evaluasi per kunci pada data sintetis
+### 3. Per-key evaluation on synthetic data
 
-Pengujian CLI menghasilkan 332 observasi *digest* pada empat jalur dan empat kanal. Kolom berikut melaporkan jumlah hasil lulus pada ambang 0,01.
+The CLI run produced 332 digest observations across four paths and four channels. The table gives the number passing each test at the 0.01 significance level.
 
-| Jalur | Kanal | Jumlah | Monobit | Runs | ApEn | Block Freq. | Cusum maju | Cusum balik | Longest Run | Lulus semua |
+| Path | Channel | Count | Monobit | Runs | ApEn | Block Freq. | Cusum forward | Cusum reverse | Longest Run | Passed all |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | quant_2bit | Alice | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 |
 | quant_2bit | Bob | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 |
@@ -708,9 +708,9 @@ Governed by `PA.pdf` **Section 3.2.8.b, Equation (3.63), page 34–35**:
 
 ### 3. Four-Path KGR Results on Dummy Dataset ($N=491$)
 
-Pengukuran pada satu eksekusi CLI sintetis. Durasi dan KGR akan berbeda sesuai perangkat.
+These values came from one CLI run on synthetic data. Elapsed times and KGR vary by device.
 
-| Jalur | Segmen diterima Alice | Bit diterima | Durasi (ms) | KGR diterima (bit/s) |
+| Path | Segments accepted for Alice | Accepted bits | Duration (ms) | Accepted KGR (bits/s) |
 | --- | --- | --- | --- | --- |
 | quant_2bit | 8/8 | 2048 | 27.268 | 75107.21 |
 | quant_4bit | 15/15 | 3840 | 30.785 | 124735.96 |
@@ -719,7 +719,7 @@ Pengukuran pada satu eksekusi CLI sintetis. Durasi dan KGR akan berbeda sesuai p
 
 ---
 
-<a id="petunjuk-penyiapan-lingkungan--eksekusi"></a>
+<a id="environment-setup-and-execution"></a>
 ## Environment Setup & Execution Instructions
 
 Execution commands from the repository root on Windows PowerShell using the direct Python binary `.\.venv\Scripts\python.exe`:
@@ -737,56 +737,56 @@ python -m venv .venv
 ```
 
 ### 2. Running Unit Tests
-Jalankan pengujian dari direktori proyek. Pengujian tata letak keluaran CLI tersedia di `tests/test_cli_outputs.py`.
+Run the tests from the project directory. The CLI output layout tests are in `tests/test_cli_outputs.py`.
 
 ```powershell
 # Run all unit tests
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-### 3. Menjalankan CLI per tahap
+### 3. Running the CLI by stage
 
-Buka PowerShell di direktori proyek yang berisi `pyproject.toml`. Tentukan Python dan data masukan sekali untuk sesi terminal tersebut.
+Open PowerShell in the project directory that contains `pyproject.toml`. Set the Python executable and input path once for the terminal session.
 
 ```powershell
 $pythonRssi = ".\.venv\Scripts\python.exe"
 $dataRssi = "data/raw/dummy/Data 1.xlsx"
 ```
 
-Setiap baris di bawah adalah satu perintah mandiri. CLI membuat folder saat menulis hasil. Nama bawaan menggunakan nama berkas masukan dengan spasi diganti garis bawah. Untuk `Data 1.xlsx`, awal nama berkas adalah `Data_1_`.
+Each row below is a complete command. The CLI creates directories when writing results. Default output names use the input filename with spaces replaced by underscores. For `Data 1.xlsx`, the output prefix is `Data_1_`.
 
-| Tahap | Perintah PowerShell | Folder hasil |
+| Stage | PowerShell command | Output directory |
 |---|---|---|
-| Korelasi Pearson pada RSSI mentah | `& $pythonRssi -m rssi_skg -i $dataRssi` | `outputs/correlation/` |
-| Filter MSHKF | `& $pythonRssi -m rssi_skg -i $dataRssi --filter` | `outputs/filter/` |
-| Kuantisasi Modified ADQ | `& $pythonRssi -m rssi_skg -i $dataRssi --quantize` | `outputs/quantization/` |
-| Ekspansi PRBS | `& $pythonRssi -m rssi_skg -i $dataRssi --prbs` | `outputs/prbs/` |
-| Rekonsiliasi BCH | `& $pythonRssi -m rssi_skg -i $dataRssi --reconcile` | `outputs/bch/` |
-| *Privacy amplification* SHA-256 | `& $pythonRssi -m rssi_skg -i $dataRssi --pa` | `outputs/privacy_amplification/` |
-| Tujuh hasil NIST per kunci | `& $pythonRssi -m rssi_skg -i $dataRssi --nist` | `outputs/evaluation/` |
-| *Key Generation Rate* dan workbook evaluasi | `& $pythonRssi -m rssi_skg -i $dataRssi --kgr` | `outputs/evaluation/` |
+| Pearson correlation on raw RSSI | `& $pythonRssi -m rssi_skg -i $dataRssi` | `outputs/correlation/` |
+| MSHKF filtering | `& $pythonRssi -m rssi_skg -i $dataRssi --filter` | `outputs/filter/` |
+| Modified ADQ quantization | `& $pythonRssi -m rssi_skg -i $dataRssi --quantize` | `outputs/quantization/` |
+| PRBS expansion | `& $pythonRssi -m rssi_skg -i $dataRssi --prbs` | `outputs/prbs/` |
+| BCH reconciliation | `& $pythonRssi -m rssi_skg -i $dataRssi --reconcile` | `outputs/bch/` |
+| SHA-256 privacy amplification | `& $pythonRssi -m rssi_skg -i $dataRssi --pa` | `outputs/privacy_amplification/` |
+| Seven NIST results per key | `& $pythonRssi -m rssi_skg -i $dataRssi --nist` | `outputs/evaluation/` |
+| Key generation rate and evaluation workbook | `& $pythonRssi -m rssi_skg -i $dataRssi --kgr` | `outputs/evaluation/` |
 
-Tahap prasyarat tetap dihitung. Sebagai contoh, `--quantize` menjalankan filter terlebih dahulu dan menyimpan hasil kuantisasi. Gunakan `--filter --quantize` untuk menyimpan kedua kelompok hasil. Parameter numerik tetap dapat diberikan, misalnya `--quantize --quantize-window 50 --quantize-alpha 0.5`.
+The CLI also runs prerequisite stages. For example, `--quantize` runs the filter first and saves the quantization results. Use `--filter --quantize` to save results from both stages. You can specify numerical settings explicitly, for example `--quantize --quantize-window 50 --quantize-alpha 0.5`.
 
-#### Menyimpan hasil beberapa tahap dalam satu eksekusi
+#### Saving results from several stages in one run
 
-Untuk menghasilkan CSV/JSON NIST, CSV/JSON KGR, serta workbook yang memuat lembar `NIST Randomness`, jalankan:
+To generate the NIST and KGR results as CSV and JSON files, together with a workbook containing the `NIST Randomness` worksheet, run
 
 ```powershell
 & $pythonRssi -m rssi_skg -i $dataRssi --nist --kgr
 ```
 
-Buka `outputs/evaluation/Data_1_evaluation.xlsx` untuk melihat ketujuh hasil per kunci. Untuk menyimpan juga hasil filter hingga *privacy amplification*, sebutkan seluruh tahap:
+Open `outputs/evaluation/Data_1_evaluation.xlsx` to inspect all seven results per key. To save results from filtering through privacy amplification as well, specify each stage.
 
 ```powershell
 & $pythonRssi -m rssi_skg -i $dataRssi --filter --quantize --prbs --reconcile --pa --nist --kgr
 ```
 
-Perintah tersebut menyimpan tabel korelasi sebelum–sesudah filter di `outputs/filter/`. Untuk laporan khusus korelasi mentah di `outputs/correlation/`, jalankan baris pertama pada tabel.
+This command writes the correlation tables for the data before and after filtering to `outputs/filter/`. For a separate raw-correlation report in `outputs/correlation/`, run the first command in the table.
 
-#### Memilih berkas tertentu dan memakai nama lama
+#### Choosing output files and using legacy filenames
 
-Jika Anda memberikan opsi ekspor, CLI menulis berkas yang dipilih. Nama berkas eksplisit dipertahankan. Tujuan lama berbentuk `outputs/nama_berkas` otomatis masuk ke subfolder pemiliknya. Contoh:
+If you supply export options, the CLI writes the selected files and retains explicit filenames. Legacy paths of the form `outputs/filename` are routed to the subdirectory for the corresponding stage. For example:
 
 ```powershell
 & $pythonRssi -m rssi_skg -i $dataRssi --nist --kgr `
@@ -797,15 +797,15 @@ Jika Anda memberikan opsi ekspor, CLI menulis berkas yang dipilih. Nama berkas e
   --evaluation-xlsx-output "outputs/dummy_rssi_evaluation.xlsx"
 ```
 
-Kelima berkas tersimpan di `outputs/evaluation/`. Perintah lama yang mengarahkan hasil evaluasi langsung ke `outputs/nist/` atau `outputs/kgr/` juga memakai folder gabungan dan mempertahankan nama berkas. Gunakan nama berbeda untuk setiap berkas dalam folder yang sama. Lokasi khusus seperti `laporan/evaluasi.xlsx` tetap dapat digunakan. Menjalankan perintah kembali memperbarui berkas dengan nama yang sama. Berkas dari eksekusi lama tetap berada di lokasi semula.
+All five files are saved in `outputs/evaluation/`. Legacy commands that direct results to `outputs/nist/` or `outputs/kgr/` also use the combined evaluation directory and retain their filenames. Give each file in a directory a distinct name. You can specify a custom location such as `reports/evaluation.xlsx`. Rerunning a command updates files of the same name. Files from earlier runs stay in their original locations.
 
-Opsi `--figure-prefix` meminta grafik utama dan dapat menurunkan nama grafik untuk tahap lanjutan yang aktif. Untuk prefiks di folder keluaran standar, grafik turunan disimpan di folder masing-masing tahap. Gunakan `--quantize-figure-prefix`, `--prbs-figure-prefix`, `--reconcile-figure-prefix`, atau `--pa-figure-prefix` untuk menentukan lokasi grafik secara individual.
+The `--figure-prefix` option requests the main plot and supplies a base name for plots from active downstream stages. When the prefix points to a standard output directory, each generated plot goes to its stage directory. Use `--quantize-figure-prefix`, `--prbs-figure-prefix`, `--reconcile-figure-prefix`, or `--pa-figure-prefix` to choose individual plot locations.
 
-### 4. Daftar berkas keluaran
+### 4. Output file reference
 
-Tabel menunjukkan akhiran setelah `Data_1_`. Misalnya, `filtered_samples.csv` berada di `outputs/filter/Data_1_filtered_samples.csv`.
+The table lists filename suffixes after the prefix `Data_1_`. For example, `filtered_samples.csv` is written to `outputs/filter/Data_1_filtered_samples.csv`.
 
-| Folder di dalam `outputs/` | Tabel dan konfigurasi | Grafik PNG dan PDF |
+| Directory under `outputs/` | Tables and configuration | PNG and PDF plots |
 |---|---|---|
 | `correlation/` | `correlation.csv` | `correlation` |
 | `filter/` | `filtered_samples.csv`, `filtered_correlation.csv`, `filter_config.json` | `filtered` |
@@ -815,7 +815,7 @@ Tabel menunjukkan akhiran setelah `Data_1_`. Misalnya, `filtered_samples.csv` be
 | `privacy_amplification/` | `pa_metrics.csv`, `pa_keys.csv`, `pa_config.json`, `pa.xlsx` | `pa_comparison` |
 | `evaluation/` | `nist_metrics.csv`, `nist_config.json`, `kgr_metrics.csv`, `kgr_config.json`, `evaluation.xlsx` | — |
 
-Grafik BCH memperlihatkan KAR sebelum dan sesudah rekonsiliasi, pemulihan blok eksak, serta ringkasan kuantitatif. Grafik *privacy amplification* membandingkan hasil jalur kuantisasi dan PRBS serta kecocokan kunci turunan. Untuk membaca deret bit dan *digest* heksadesimal di Excel, buka workbook XLSX pendamping agar nol di awal tetap tampil. `--pa-keys-output` menyediakan ekspor kunci individual. Alias lama `--reconcile-keys-output` tersedia saat `--pa` atau `--reconcile` disebutkan; ekspor kunci memerlukan tahap PA aktif.
+The BCH plots show KAR before and after reconciliation, exact block recovery, and summary statistics. The privacy amplification plots compare the quantization and PRBS paths and report matching derived keys. To preserve leading zeros in bitstreams and hexadecimal digests when using Excel, open the companion XLSX workbook. Use `--pa-keys-output` to export individual keys. The legacy alias `--reconcile-keys-output` is available when `--pa` or `--reconcile` is specified. Key export requires the PA stage.
 
 ---
 
